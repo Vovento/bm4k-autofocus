@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from bmcc import camera_names, open_camera
+from camera_models import matches_model
 
 
 def is_blackmagic_camera(name):
@@ -18,13 +19,15 @@ def is_blackmagic_camera(name):
     return "pocket cinema camera" in value or ("blackmagic" in value and "camera" in value)
 
 
-def blackmagic_camera_index(names, requested=None):
+def blackmagic_camera_index(names, requested=None, preferred_model="auto"):
     """Blackmagic compatible index; explicit index cannot bypass whitelist."""
     if requested is not None:
-        if 0 <= requested < len(names) and is_blackmagic_camera(names[requested]):
+        if (0 <= requested < len(names) and is_blackmagic_camera(names[requested])
+                and matches_model(names[requested], preferred_model)):
             return requested
         return None
-    return next((i for i, name in enumerate(names) if is_blackmagic_camera(name)), None)
+    return next((i for i, name in enumerate(names)
+                 if is_blackmagic_camera(name) and matches_model(name, preferred_model)), None)
 
 
 class Grabber(threading.Thread):
@@ -105,8 +108,9 @@ class VideoHub:
     OPEN_DELAY = 4.0 # after the process starts, we wait so many seconds before opening the camera: it is still loading
     NO_FRAMES_AFTER = 8.0 # the stream is open, but no frames are flowing: reading is stuck, only restarting the process helps
 
-    def __init__(self, sim=False, index=None, on_change=None):
+    def __init__(self, sim=False, index=None, on_change=None, preferred_model="auto"):
         self.sim, self.index, self.on_change = sim, index, on_change
+        self.preferred_model = preferred_model
         self.grabber = None
         self.error = ""
         self._last_names = None
@@ -134,7 +138,7 @@ class VideoHub:
             allowed = [(i, name) for i, name in enumerate(names) if is_blackmagic_camera(name)]
             print(f"Blackmagic cameras: {allowed or 'not found'}", flush=True)
             self._last_names = names
-        index = blackmagic_camera_index(names, self.index)
+        index = blackmagic_camera_index(names, self.index, self.preferred_model)
         if self.index is not None and index is None:
             print(f"Camera #{self.index} rejected: BM4K Autofocus only accepts Blackmagic Cinema Camera", flush=True)
         return index
@@ -188,6 +192,13 @@ class VideoHub:
                         os.environ.pop("BM4K_NOLIST", None)
                         self._notify()
                     if idx is None and self.grabber is None:
+                        if self.preferred_model != "auto" and any(is_blackmagic_camera(n) for n in (self._last_names or [])):
+                            if self.error != "selected-camera-missing":
+                                self.error = "selected-camera-missing"
+                                self._notify()
+                            no_list_since = None
+                            await asyncio.sleep(1.0)
+                            continue
                         no_list_since = no_list_since or now
                         if settled and now - no_list_since >= self.NO_LIST_AFTER:
                             tries = int(os.environ.get("BM4K_NOLIST", "0"))

@@ -8,6 +8,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from bmcc import _avfoundation_camera_devices  # noqa: E402
+from camera_models import model_from_name  # noqa: E402
 from video import blackmagic_camera_index, is_blackmagic_camera  # noqa: E402
 
 
@@ -56,6 +57,15 @@ def test_only_blackmagic_cameras_are_allowed():
     assert blackmagic_camera_index(["FaceTime HD Camera", "USB Capture Card"]) is None
     assert is_blackmagic_camera("Blackmagic Cinema Camera 6K")
     assert not is_blackmagic_camera("Blackmagic UltraStudio Recorder")
+
+
+def test_selected_model_does_not_capture_another_pocket():
+    names = ["Pocket Cinema Camera 4K", "Pocket Cinema Camera 6K Pro", "Pocket Cinema Camera 6K"]
+    assert blackmagic_camera_index(names, preferred_model="6k_pro") == 1
+    assert blackmagic_camera_index(names, preferred_model="6k") == 2
+    assert blackmagic_camera_index(names, requested=0, preferred_model="6k_pro") is None
+    assert model_from_name("Blackmagic Pocket Cinema Camera 6K G2") == "6k_g2"
+    assert model_from_name("Pocket Cinema Camera") is None
 
 
 if __name__ == "__main__":

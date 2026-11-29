@@ -23,7 +23,9 @@ import autostart
 from autofocus import PROFILES, FaceAF
 from camera import CameraLink, LinkError, SimLink
 from camera_format import current_fps, current_sensor_fps, format_packet, options as format_options
+from camera_models import MODELS, model_from_name
 from camera_settings import codec_options, control_packet
+from focusmodel import lens_slug, load_profile, save_profile
 from protocol import packet
 from video import VideoHub
 
@@ -31,7 +33,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 AUTO_IRIS_TARGET = 118 # target average face brightness (0-255) in the camera picture
 AUTO_IRIS_GAMMA = 2.2 # image brightness ~ light^(1/gamma)
 SETTINGS = os.path.join(HERE, "settings.json")
-DEFAULTS = {"af_enabled": True, "af_profile": "normal", "af_mode": "precise"}
+DEFAULTS = {"af_enabled": True, "af_profile": "normal", "af_mode": "precise",
+            "camera_model": "auto", "lens_selection": "auto"}
 
 
 def load_settings():
@@ -40,6 +43,32 @@ def load_settings():
             return {**DEFAULTS, **json.load(f)}
     except (OSError, ValueError):
         return dict(DEFAULTS)
+
+
+def lens_choices(detected_name):
+    """Existing lens profiles plus the lens currently reported by the camera."""
+    folder = os.path.join(HERE, "profiles")
+    result = []
+    try:
+        files = sorted(os.listdir(folder))
+    except OSError:
+        files = []
+    for file in files:
+        if not file.endswith(".json") or file == "unknown.json":
+            continue
+        slug = file[:-5]
+        try:
+            with open(os.path.join(folder, file), encoding="utf-8") as handle:
+                profile = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        result.append({"id": slug, "label": profile.get("lens") or slug,
+                       "status": "calibrated" if profile.get("curve") else "camera AF only"})
+    if detected_name:
+        slug = lens_slug(detected_name)
+        if not any(item["id"] == slug for item in result):
+            result.append({"id": slug, "label": detected_name, "status": "new — calibration needed"})
+    return result
 
 
 def build(action, v):
@@ -70,12 +99,17 @@ class App:
     def __init__(self, link, grab):
         self.link, self.grab = link, grab
         self.settings = load_settings()
+        if self.settings["camera_model"] not in ("auto", *MODELS):
+            self.settings["camera_model"] = "auto"
+        self.link.preferred_model = self.grab.preferred_model = self.settings["camera_model"]
         self.af = FaceAF(link, grab)
+        self.af.set_lens_selection(self.settings["lens_selection"])
         self.af.set_profile(self.settings["af_profile"])
         self.af.set_mode(self.settings["af_mode"])
         self.clients = set()
         self.ai_state = ""
         self._ai_busy = False
+        self._lens_calibrating = False
 
     def start(self):
         """Apply saved settings (call already inside the running event loop)."""
@@ -124,9 +158,13 @@ class App:
             "codec": s.get("10.0"),
         }
         af = dict(self.af.status, enabled=self.af.enabled, profile=self.af.profile)
+        detected_lens = d["lens"]
         return {"link": {"status": self.link.status, "detail": self.link.detail, "name": self.link.name},
                 "d": d, "raw": s, "af": af, "log": self.link.log[-14:],
                 "video": self.grab.available, "video_error": self.grab.error,
+                "camera_model": self.settings["camera_model"], "camera_detected": model_from_name(self.link.name),
+                "camera_choices": MODELS, "lens_selection": self.settings["lens_selection"],
+                "lens_choices": lens_choices(detected_lens), "lens_calibrating": self._lens_calibrating,
                 "autostart": autostart.enabled(), "auto_iris": self.ai_state}
 
     async def handle(self, data):
@@ -140,6 +178,39 @@ class App:
         elif action == "af_mode":
             self.af.set_mode(v)
             self.save(af_mode=v)
+        elif action == "camera_model":
+            if v not in ("auto", *MODELS):
+                raise ValueError("unknown camera model")
+            if v != self.settings["camera_model"]:
+                if self._lens_calibrating:
+                    raise ValueError("Wait for lens calibration to finish")
+                if self.snapshot()["d"]["rec"]:
+                    raise ValueError("camera switching is unavailable while recording")
+                self.af.set_enabled(False)
+                self.save(camera_model=v, af_enabled=False)
+                if not self.grab.sim:
+                    asyncio.get_running_loop().call_later(0.35, os.execv, sys.executable,
+                                                          [sys.executable] + sys.argv)
+                self.link.touch()
+        elif action == "lens_selection":
+            if self._lens_calibrating:
+                raise ValueError("Wait for lens calibration to finish")
+            allowed = {"auto", *(item["id"] for item in lens_choices(self.link.state.get("12.9")))}
+            if v not in allowed:
+                raise ValueError("lens profile not found")
+            self.af.set_lens_selection(v)
+            self.save(lens_selection=v)
+        elif action == "lens_recalibrate":
+            name = self.link.state.get("12.9")
+            if not self.link.connected or not isinstance(name, str) or not name:
+                raise ValueError("camera has not reported a lens")
+            if self.settings["lens_selection"] not in ("auto", lens_slug(name)):
+                raise ValueError("another lens is selected")
+            if self.snapshot()["d"]["rec"]:
+                raise ValueError("calibration is unavailable while recording")
+            if not self._lens_calibrating:
+                self._lens_calibrating = True
+                asyncio.create_task(self.recalibrate_lens(name))
         elif action == "af_now":
             await self.af.af_now()
         elif action == "aperture_step":
@@ -199,6 +270,30 @@ class App:
             self.link.add_log(f"backlash check failed: {e}")
         finally:
             if was:
+                self.af.set_enabled(True)
+            self.link.touch()
+
+    async def recalibrate_lens(self, name):
+        """Retry a lens sweep, preserving an existing good curve if the retry fails."""
+        self._lens_calibrating = True
+        slug = lens_slug(name)
+        previous = load_profile(slug)
+        was_enabled = self.af.enabled
+        self.af.set_enabled(False)
+        try:
+            result = await self.af.calibrate_lens(slug, name)
+            if result.get("no_distance") and previous and previous.get("curve"):
+                save_profile(slug, previous)
+                self.link.add_log("retry did not yield a curve; previous profile kept")
+            else:
+                self.link.add_log("lens recalibration finished")
+        except Exception as e:  # noqa: BLE001 — service must remain available
+            self.link.add_log(f"calibration failed: {type(e).__name__}: {e}")
+            if previous:
+                save_profile(slug, previous)
+        finally:
+            self._lens_calibrating = False
+            if was_enabled:
                 self.af.set_enabled(True)
             self.link.touch()
 

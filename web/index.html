@@ -170,6 +170,15 @@
       <div class="row"><button class="danger" id="quit">Stop service</button></div>
       <div class="note">The service maintains the camera connection and controls focus in the background. Restart it from the BM4K Autofocus icon in the Dock.</div>
     </div>
+    <div class="card" id="equipmentCard">
+      <h2>Camera & lens</h2>
+      <div class="row"><span class="lbl">Camera</span><select id="cameraModel" aria-label="Blackmagic camera model" style="width:100%"></select></div>
+      <div class="note" id="cameraSelectionNote"></div>
+      <div class="row" style="margin-top:16px"><span class="lbl">Lens profile</span><select id="lensSelection" aria-label="Lens profile" style="width:100%"></select></div>
+      <div class="note" id="lensSelectionNote"></div>
+      <div class="row"><button id="lensRecalibrate">Recalibrate attached lens</button></div>
+      <div class="note">Calibration sweeps focus through its range for about a minute. Set the lens to AF first.</div>
+    </div>
   </div>
 
   <div class="col">
@@ -263,6 +272,7 @@ const FPS_LABELS = ["23.976", "24", "25", "30", "50", "60"];
 const dragging = new Set();
 let S = null, ws = null, goneTimer = null;
 let pendingFormat = null, formatError = "", resolutionMenuKey = "", codecMenuKey = "";
+let lensMenuKey = "";
 
 function send(a, v) { if (ws && ws.readyState === 1) ws.send(JSON.stringify({a, v})); }
 
@@ -314,6 +324,44 @@ function render() {
     : ({search: "searching for camera...", connecting: "connecting...", error: "connection error"}[link.status] || link.status)
     + (link.detail ? ": " + link.detail : ""));
   document.querySelectorAll(".card").forEach(c => c.classList.toggle("off", !ok && c.id !== "afCard"));
+
+  $("equipmentCard").classList.remove("off");
+  if (!$("cameraModel").options.length) {
+    const choices = [{id:"auto", label:"Auto-detect Blackmagic Pocket"},
+      ...Object.entries(S.camera_choices || {}).map(([id,label]) => ({id,label:label + (id === "4k" ? " · tested" : " · experimental")}))];
+    $("cameraModel").replaceChildren(...choices.map(c => {
+      const o = document.createElement("option"); o.value = c.id; o.textContent = c.label; return o;
+    }));
+  }
+  $("cameraModel").value = S.camera_model || "auto";
+  $("cameraModel").disabled = !!d.rec || !!S.lens_calibrating;
+  $("lensSelection").disabled = !!S.lens_calibrating;
+  $("cameraSelectionNote").textContent = S.camera_model === "auto"
+    ? "Connected: " + (link.name || "searching").trim() + ". Only Blackmagic devices can be used."
+    : S.camera_detected === S.camera_model
+      ? "Connected: " + link.name + ". The video feed must come from the same camera."
+      : "Waiting for the selected camera. Switching stops autofocus and reconnects the USB video and Bluetooth links.";
+  const lensChoices = [{id:"auto", label:"Auto-detect attached lens"}, ...(S.lens_choices || [])];
+  if (S.lens_selection && S.lens_selection !== "auto" && !lensChoices.some(c => c.id === S.lens_selection))
+    lensChoices.push({id:S.lens_selection, label:"Missing profile: " + S.lens_selection, status:"missing"});
+  const nextLensKey = JSON.stringify(lensChoices);
+  if (nextLensKey !== lensMenuKey) {
+    lensMenuKey = nextLensKey;
+    $("lensSelection").replaceChildren(...lensChoices.map(c => {
+      const o = document.createElement("option"); o.value = c.id;
+      o.textContent = c.label + (c.status ? " · " + c.status : ""); return o;
+    }));
+  }
+  $("lensSelection").value = S.lens_selection || "auto";
+  const selectedLens = lensChoices.find(c => c.id === S.lens_selection);
+  const detectedSlug = (d.lens || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  $("lensSelectionNote").textContent = S.lens_selection !== "auto" && detectedSlug !== S.lens_selection
+    ? "Attach the selected lens; autofocus waits until the camera reports it."
+    : d.lens ? "Camera reports: " + d.lens + ". " + (selectedLens?.status || "A new lens gets its own calibration and learning data.")
+      : "Waiting for lens data from the camera. Manual lenses need an external focus motor.";
+  $("lensRecalibrate").disabled = !ok || !d.lens || !!d.rec || !!S.lens_calibrating ||
+    (S.lens_selection !== "auto" && S.lens_selection !== detectedSlug);
+  $("lensRecalibrate").textContent = S.lens_calibrating ? "Calibrating…" : "Recalibrate attached lens";
 
   const rf = d.rec_format, vm = d.video_mode;
   const fps = rf ? rf[0] : vm ? vm[0] : null;
@@ -562,6 +610,9 @@ slider("headphoneLevel", "headphone_level", Number, v => $("headphoneValue").tex
 slider("headphoneMix", "headphone_mix", Number, v => $("headphoneMixValue").textContent = Math.round(v * 100) + "%");
 slider("speakerLevel", "speaker_level", Number, v => $("speakerValue").textContent = Math.round(v * 100) + "%");
 $("phantomPower").onchange = e => send("phantom_power", e.target.checked);
+$("cameraModel").onchange = e => send("camera_model", e.target.value);
+$("lensSelection").onchange = e => send("lens_selection", e.target.value);
+$("lensRecalibrate").onclick = () => send("lens_recalibrate", true);
 const wbSend = () => ({kelvin: Number($("kelvin").value), tint: Number($("tint").value)});
 slider("kelvin", "wb", wbSend, v => $("wbVal").firstChild.textContent = v + " K");
 slider("tint", "wb", wbSend);

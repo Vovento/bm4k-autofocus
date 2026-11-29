@@ -8,6 +8,8 @@ BM4K Autofocus watches the Blackmagic video feed with Apple Vision, tracks a fac
 
 > **Hardware tested:** BMPCC 4K, Sigma 18–35 mm f/1.8 Art EF, Metabones Speed Booster 0.64× EF–MFT, macOS. With this setup, focusing after motion stops was observed at roughly 1–1.5 seconds in tests. Results vary with light, distance, lens and camera settings. Other lenses and BMPCC 6K models are **not yet verified**; contributions and test results are welcome.
 
+An **experimental** focus-position curve is also included for a Canon EF 24–105 mm f/4L IS USM through the same Metabones 0.64× adapter on BMPCC 4K. It was measured after switching the lens to AF and covers camera-reported distances of about 88 mm to 2.3 m. Face tracking ran with that profile in one close-range session; it has not been validated across distances, lighting or users. The focus model's sharpness parameters are still provisional for this lens.
+
 Unofficial community project. Not affiliated with or endorsed by Blackmagic Design. Blackmagic and Pocket Cinema Camera are trademarks of their respective owner.
 
 ## Set up your BMPCC 4K webcam
@@ -49,6 +51,16 @@ If you have another lens or a BMPCC 6K, read [Lens profiles and compatibility](#
 - **Local dashboard:** MJPEG preview, focus status and controls. It binds to `127.0.0.1:8765`; it is not exposed to the network.
 - **Reconnects:** the background service retries Bluetooth and video capture when the camera is disconnected or restarted. The first UVC open can occasionally take another attempt.
 
+## Camera and lens selection
+
+The bottom of the dashboard's left column has **Camera & lens** selectors. Camera selection can restrict both Bluetooth and USB video to a Pocket Cinema Camera **4K, 6K, 6K Pro or 6K G2**; automatic detection remains the default. Changing the camera stops autofocus and reconnects the service. It is blocked during recording. The 6K variants are **experimental choices**, not verified autofocus support. Their recording format controls remain unavailable until their modes have been validated. The original 2013 Pocket Cinema Camera is not listed: it does not provide the Bluetooth and direct USB webcam workflow this application uses.
+
+The lens selector shows profiles already saved on this Mac and the lens name reported by the connected camera. Automatic lens detection is the default. Selecting a specific profile makes autofocus wait until the camera reports that lens, so another lens cannot inherit its calibration. An unrecognised electronic lens gets its own profile and learning data; the first calibration sweeps the focus range for about a minute. Set the lens's physical **AF/MF switch to AF** before calibration. If a sweep produced no usable curve, use **Recalibrate attached lens** after checking the switch. A previously valid curve is kept if the retry fails. A manual lens without camera focus control needs an external motor; selecting a lens profile alone cannot drive it.
+
+### External focus motors
+
+PDMOVIE describes the LIVE AIR 4 SMART / PD-BTMP-SPM motor as having a USB-C port for power and RS485 communication, including motor control and LiDAR data access. Its [product page](https://www.pdmovie.com/pages/liveair4smart) says RS485 requires dedicated firmware and vendor protocol documentation. **BM4K Autofocus does not yet connect to or control this motor.** A USB-C connector alone does not establish that a particular unit can accept computer commands. PDMOVIE also documents five color-coded lens-data channels that can be recalled after a restart; this may reduce repeat setup without software integration. A changed motor or LiDAR mounting position still needs its physical alignment checked.
+
 ## Recording format controls
 
 With a connected **BMPCC 4K**, the dashboard can change recording codec and quality: **ProRes 422 HQ, 422, LT or Proxy**, and **Blackmagic RAW Q0, Q1, Q3, Q5, 3:1, 5:1, 8:1 or 12:1**. It also controls recording resolution and project frame rate (23.976, 24, 25, 30, 50 or 60 fps). The codec choices follow the current resolution and sensor scan; the resolution list follows the current codec. The dashboard waits for the camera to report each format change. These controls have not been validated on 6K bodies.
@@ -82,7 +94,7 @@ The service log is at `~/Library/Logs/BM4K Autofocus.log`.
 
 ## Lens profiles and compatibility
 
-The included [`profiles/64x-sigma-dc-18-35-1-7-hsm.json`](profiles/64x-sigma-dc-18-35-1-7-hsm.json) contains a measured focus-position-to-distance curve for the tested Sigma 18–35/Metabones setup. It is lens-specific and is available to everyone who installs the project.
+The included [`profiles/64x-sigma-dc-18-35-1-7-hsm.json`](profiles/64x-sigma-dc-18-35-1-7-hsm.json) contains a measured focus-position-to-distance curve for the tested Sigma 18–35/Metabones setup. An [experimental Canon 24–105 profile](profiles/64x-ef24-105-4l-is-usm.json) is also included. Both curves are lens-specific. If your camera reports a different lens name or adapter variant, the app creates a separate profile instead of silently reusing one of these curves.
 
 On first use, precise tracking has no local learning data yet. With a face visible, it uses the camera's one-shot AF to establish an initial focus point, then learns how face size and focal length relate to the camera's reported focus distance. As it runs, it also adjusts for focus-scale drift and records sharpness references. These numeric adjustments are saved locally in `focus_model.json` for each lens; they can vary with the subject, distance, camera setup and shooting conditions such as lighting. The file is excluded from Git so another user starts with the shared lens profile and builds adjustments for their own setup. No face images are stored in this file.
 
@@ -105,11 +117,11 @@ BMPCC 6K support is a possible community extension, not a tested feature. Device
 | `dashboard.py`, `web/` | local control panel, WebSocket status and preview |
 | `autofocus.py`, `focusmodel.py` | tracking logic and per-lens model |
 | `video.py`, `bmcc.py` | Blackmagic video capture and Apple Vision face detection |
-| `camera.py`, `camera_format.py`, `camera_settings.py`, `protocol.py` | Bluetooth Camera Control link, recording modes, settings and packet encoding |
-| `profiles/` | measured lens profiles; only the tested Sigma profile is shipped |
+| `camera.py`, `camera_models.py`, `camera_format.py`, `camera_settings.py`, `protocol.py` | Bluetooth Camera Control link, camera selection, recording modes, settings and packet encoding |
+| `profiles/` | measured lens profiles; Sigma is tested and Canon 24–105 is experimental |
 | `build_app.py`, `autostart.py`, `assets/` | macOS Dock and service app builders |
 | `tests/` | protocol, model and camera selection checks |
 
-Run the offline checks with `.venv/bin/python tests/test_protocol.py`, `.venv/bin/python tests/test_camera_format.py`, `.venv/bin/python tests/test_camera_settings.py`, `.venv/bin/python tests/test_focusmodel.py` and `.venv/bin/python tests/test_video_devices.py`. Hardware behaviour requires an actual camera and lens.
+Run the offline checks with `.venv/bin/python tests/test_protocol.py`, `.venv/bin/python tests/test_camera_format.py`, `.venv/bin/python tests/test_camera_settings.py`, `.venv/bin/python tests/test_focusmodel.py`, `.venv/bin/python tests/test_video_devices.py` and `.venv/bin/python tests/test_equipment.py`. Hardware behaviour requires an actual camera and lens.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for lens test reports and privacy guidelines. Released under the [MIT License](LICENSE).

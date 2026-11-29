@@ -141,6 +141,7 @@ class FaceAF:
     def __init__(self, link, grab):
         self.link, self.grab = link, grab
         self.profile = "normal"
+        self.selected_lens = "auto"
         self.enabled = False
         self.task = None
         self.mode = "precise" # precise (main): focus by face size + refinement by sharpness; camera: one-shot AF camera
@@ -185,6 +186,17 @@ class FaceAF:
         if name in PROFILES:
             self.profile = name
             self.link.touch()
+
+    def set_lens_selection(self, slug):
+        """Keep focus stopped until the attached lens matches the chosen profile."""
+        if slug == self.selected_lens:
+            return
+        was_enabled = self.enabled
+        self.set_enabled(False)
+        self.selected_lens = slug
+        self._publish(lens_selection=slug)
+        if was_enabled:
+            self.set_enabled(True)
 
     async def af_now(self):
         """Manual AF start; if tracking is enabled, the target will be captured again."""
@@ -516,7 +528,7 @@ class FaceAF:
                    "notes": "taken by auto-calibration (searching Focus 0…0.97)"}
         if len(curve) < 4:
             profile["no_distance"] = True
-            self.link.add_log("camera does not send distance for this lens: camera built-in AF tracking")
+            self.link.add_log("distance did not change enough during the sweep; using camera built-in AF")
         else:
             profile["curve"] = [[round(x, 4), d] for x, d in curve]
             self.link.add_log(f"calibration ready: {len(curve)} curve points")
@@ -525,11 +537,12 @@ class FaceAF:
 
     async def _prepare_lens(self):
         """Wait for the camera and lens name, load the profile (calibrate if necessary). Returns (slug, profile)."""
-        for _ in range(40): # wait up to 20 seconds for connection and lens name
-            if self.link.connected and self._lens_name():
+        while True:
+            name = self._lens_name()
+            if self.link.connected and name and (self.selected_lens == "auto" or lens_slug(name) == self.selected_lens):
                 break
+            self._publish(state="waiting for selected lens" if name and self.selected_lens != "auto" else "waiting for lens data", box=None)
             await asyncio.sleep(0.5)
-        name = self._lens_name()
         slug = lens_slug(name)
         profile = load_profile(slug)
         if profile is None:
@@ -601,7 +614,8 @@ class FaceAF:
                 continue
             m = await self._next_sample()
             now = time.monotonic()
-            if self._lens_name() and lens_slug(self._lens_name()) != slug:
+            if (self._lens_name() and lens_slug(self._lens_name()) != slug) or \
+                    (self.selected_lens != "auto" and self.selected_lens != slug):
                 raise LensChanged() # lens changed on the fly: reread profile
             if now - last_fps_t > 1.0:
                 self.status["fps"] = round((self._samples - last_fps_n) / (now - last_fps_t))
@@ -911,6 +925,11 @@ class FaceAF:
         last_fps_t, last_fps_n = time.monotonic(), 0
         self._publish(state="looking for a face")
         while True:
+            if self.selected_lens != "auto" and lens_slug(self._lens_name()) != self.selected_lens:
+                self._publish(state="waiting for selected lens", box=None)
+                await asyncio.sleep(0.5)
+                base = None
+                continue
             if not self.link.connected:
                 self._publish(state="waiting for camera", box=None)
                 await asyncio.sleep(0.5)

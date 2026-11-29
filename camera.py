@@ -7,6 +7,7 @@ import time
 
 from bleak import BleakClient, BleakScanner
 
+from camera_models import matches_model
 from protocol import ASSIGN, OFFSET, decode, key
 
 BM_SERVICE = "291d567a-6d75-11e6-8b77-86f30ca893d3"
@@ -19,7 +20,8 @@ class LinkError(Exception):
 
 
 class CameraLink:
-    def __init__(self):
+    def __init__(self, preferred_model="auto"):
+        self.preferred_model = preferred_model
         self.state = {} # "category.parameter" → list of values ​​as sent by the camera
         self.status = "search"   # search | connecting | connected | error
         self.detail = ""
@@ -62,7 +64,8 @@ class CameraLink:
                 if self.status != "error": # error (for example, no access to Bluetooth) is shown until it passes
                     self.set_status("search")
                 dev = await BleakScanner.find_device_by_filter(
-                    lambda d, adv: BM_SERVICE in [u.lower() for u in adv.service_uuids], timeout=10.0)
+                    lambda d, adv: BM_SERVICE in [u.lower() for u in adv.service_uuids]
+                    and matches_model(d.name or adv.local_name, self.preferred_model), timeout=10.0)
                 if dev is None:
                     self.set_status("search", "camera not found: turn on Bluetooth on camera, turn off phone")
                     continue
@@ -78,6 +81,11 @@ class CameraLink:
                 self.set_status("error", f"{type(e).__name__}: {e}")
             finally:
                 self.client = None
+                self.name = ""
+                self.state.clear()
+                if self.status in ("connecting", "connected"):
+                    self.set_status("search")
+                self.touch()
             await asyncio.sleep(3)
 
     async def send(self, data):
