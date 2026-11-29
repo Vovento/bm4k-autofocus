@@ -7,6 +7,7 @@ The page opens to http://127.0.0.1:8765 (only accessible from this Mac).
 """
 import argparse
 import asyncio
+import hashlib
 import json
 import math
 import os
@@ -26,6 +27,8 @@ from camera_format import current_fps, current_sensor_fps, format_packet, option
 from camera_models import MODELS, model_from_name
 from camera_settings import codec_options, control_packet
 from focusmodel import lens_slug, load_profile, save_profile
+from motor_autofocus import MotorFaceAF
+from pdmovie_motor import PDMovieMotor
 from protocol import packet
 from video import VideoHub
 
@@ -34,15 +37,135 @@ AUTO_IRIS_TARGET = 118 # target average face brightness (0-255) in the camera pi
 AUTO_IRIS_GAMMA = 2.2 # image brightness ~ light^(1/gamma)
 SETTINGS = os.path.join(HERE, "settings.json")
 DEFAULTS = {"af_enabled": True, "af_profile": "normal", "af_mode": "precise",
-            "camera_model": "auto", "lens_selection": "auto"}
+            "camera_model": "auto", "lens_selection": "auto",
+            "manual_lens": "samyang-24-t15", "motor_profiles": {}}
+
+# Motor positions belong to the whole manual-focus setup: lens, speed booster,
+# gear mesh, motor and its end-stop calibration. They are separate from the
+# camera-reported electronic-lens profiles.
+MANUAL_LENS_CHOICES = (
+    ("samyang-24-t15", "Samyang 24 mm T1.5 + Metabones Speed Booster"),
+    ("veydra-mini-prime-25", "Veydra Mini Prime 25 mm"),
+    ("veydra-mini-prime-50", "Veydra Mini Prime 50 mm"),
+)
+MANUAL_LENS_IDS = {item[0] for item in MANUAL_LENS_CHOICES}
+CUSTOM_LENS_PREFIX = "custom-"
+
+
+def _valid_seed(value):
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 65535
+
+
+def _is_custom_lens_id(value):
+    suffix = value[len(CUSTOM_LENS_PREFIX):] if isinstance(value, str) else ""
+    return len(suffix) == 16 and all(char in "0123456789abcdef" for char in suffix)
+
+
+def _is_manual_lens_id(value):
+    return value in MANUAL_LENS_IDS or _is_custom_lens_id(value)
+
+
+def _clean_custom_lens_label(value):
+    if not isinstance(value, str):
+        raise ValueError("Manual lens name must be text")
+    label = " ".join(value.split())
+    if not 1 <= len(label) <= 64 or not all(char.isprintable() for char in label):
+        raise ValueError("Manual lens name must be 1–64 printable characters")
+    return label
+
+
+def _valid_anchors(value):
+    if not isinstance(value, list):
+        return []
+    result = []
+    for row in value[-12:]:
+        if not isinstance(row, (list, tuple)) or len(row) != 3:
+            continue
+        size, position, sharpness = row
+        if (isinstance(size, (int, float)) and not isinstance(size, bool) and 0 < size < 1 and
+                _valid_seed(position) and isinstance(sharpness, (int, float)) and
+                not isinstance(sharpness, bool) and sharpness > 0):
+            result.append([float(size), position, float(sharpness)])
+    return result
+
+
+def normalize_manual_motor_settings(settings):
+    """Migrate legacy global PDMOVIE learning into the tested Samyang profile."""
+    raw_profiles = settings.get("motor_profiles")
+    profiles = {}
+    if isinstance(raw_profiles, dict) and (raw_profiles or (
+            "motor_seed" not in settings and "motor_anchors" not in settings)):
+        for lens_id, raw in raw_profiles.items():
+            if not _is_manual_lens_id(lens_id) or not isinstance(raw, dict):
+                continue
+            seed = raw.get("seed")
+            profiles[lens_id] = {
+                "seed": seed if _valid_seed(seed) else None,
+                "anchors": _valid_anchors(raw.get("anchors")),
+            }
+            preload = raw.get("approach_preload")
+            if (isinstance(preload, int) and not isinstance(preload, bool) and
+                    0 < preload <= 5000):
+                profiles[lens_id]["approach_preload"] = preload
+            if _is_custom_lens_id(lens_id):
+                try:
+                    profiles[lens_id]["label"] = _clean_custom_lens_label(raw.get("label"))
+                except ValueError:
+                    profiles.pop(lens_id)
+    else:
+        profiles["samyang-24-t15"] = {
+            "seed": settings.get("motor_seed") if _valid_seed(settings.get("motor_seed")) else None,
+            "anchors": _valid_anchors(settings.get("motor_anchors")),
+        }
+    selected = settings.get("manual_lens")
+    if not _is_manual_lens_id(selected) or (_is_custom_lens_id(selected) and selected not in profiles):
+        selected = "samyang-24-t15"
+    settings["manual_lens"] = selected
+    settings["motor_profiles"] = profiles
+    settings.pop("motor_seed", None)
+    settings.pop("motor_anchors", None)
+    return settings
+
+
+def manual_lens_choices(settings):
+    """Return built-in and user-defined manual lens profiles for the motor card."""
+    profiles = settings.get("motor_profiles") or {}
+    result = []
+    for lens_id, label in MANUAL_LENS_CHOICES:
+        learned = len((profiles.get(lens_id) or {}).get("anchors") or [])
+        result.append({"id": lens_id, "label": label,
+                       "status": f"{learned} learned points" if learned else "automatic first-run learning"})
+    for lens_id, profile in sorted(profiles.items(), key=lambda item: item[1].get("label", "").casefold()):
+        if not _is_custom_lens_id(lens_id):
+            continue
+        learned = len(profile.get("anchors") or [])
+        result.append({"id": lens_id, "label": profile["label"],
+                       "status": f"{learned} learned points" if learned else "automatic first-run learning"})
+    return result
+
+
+def create_manual_lens_profile(settings, label):
+    """Create an independent profile for a named manual-lens installation."""
+    label = _clean_custom_lens_label(label)
+    existing = {item["label"].casefold() for item in manual_lens_choices(settings)}
+    if label.casefold() in existing:
+        raise ValueError("A manual lens profile with this name already exists")
+    lens_id = CUSTOM_LENS_PREFIX + hashlib.blake2s(
+        label.casefold().encode("utf-8"), digest_size=8).hexdigest()
+    profiles = settings["motor_profiles"]
+    if lens_id in profiles:
+        raise ValueError("Manual lens profile name collision; choose a different name")
+    profiles[lens_id] = {"label": label, "seed": None, "anchors": []}
+    return lens_id
 
 
 def load_settings():
     try:
         with open(SETTINGS) as f:
-            return {**DEFAULTS, **json.load(f)}
+            settings = {**DEFAULTS, **json.load(f)}
     except (OSError, ValueError):
-        return dict(DEFAULTS)
+        settings = dict(DEFAULTS)
+    return normalize_manual_motor_settings(settings)
 
 
 def lens_choices(detected_name):
@@ -106,6 +229,17 @@ class App:
         self.af.set_lens_selection(self.settings["lens_selection"])
         self.af.set_profile(self.settings["af_profile"])
         self.af.set_mode(self.settings["af_mode"])
+        self.motor = PDMovieMotor()
+        self.motor_af = MotorFaceAF(
+            self.motor, grab, link.touch,
+            on_anchor=self._save_motor_anchors,
+        )
+        self._restore_motor_profile()
+        self.motor_error = ""
+        self.motor_connecting = False
+        self.motor_calibrating = False
+        self.motor_travel_ready = False
+        self.motor_manual_focus_ready = False
         self.clients = set()
         self.ai_state = ""
         self._ai_busy = False
@@ -123,6 +257,27 @@ class App:
                 json.dump(self.settings, f, indent=1)
         except OSError as e:
             self.link.add_log(f"settings not saved: {e}")
+
+    def _active_motor_profile(self):
+        profiles = self.settings["motor_profiles"]
+        lens_id = self.settings["manual_lens"]
+        return profiles.setdefault(lens_id, {"seed": None, "anchors": []})
+
+    def _restore_motor_profile(self):
+        """Load learning data for only the selected manual lens."""
+        self.motor.approach_preload = self._active_motor_profile().get("approach_preload", 0)
+        self.motor_af.reset_learning()
+        for anchor in self._active_motor_profile().get("anchors") or []:
+            try:
+                self.motor_af.prime_anchor(*anchor)
+            except (TypeError, ValueError):
+                continue
+
+    def _save_motor_anchors(self, anchors):
+        profile = self._active_motor_profile()
+        profile["anchors"] = [list(row) for row in anchors]
+        profile["seed"] = anchors[-1][1] if anchors else None
+        self.save(motor_profiles=self.settings["motor_profiles"])
 
     def snapshot(self):
         s = self.link.state
@@ -161,15 +316,25 @@ class App:
         detected_lens = d["lens"]
         return {"link": {"status": self.link.status, "detail": self.link.detail, "name": self.link.name},
                 "d": d, "raw": s, "af": af, "log": self.link.log[-14:],
+                "motor": {"connected": bool(self.motor.client and self.motor.client.is_connected),
+                          "connecting": self.motor_connecting,
+                          "calibrating": self.motor_calibrating,
+                          "travel_ready": self.motor_travel_ready,
+                          "position": self.motor.position, "error": self.motor_error,
+                          "af_enabled": self.motor_af.enabled, "af": self.motor_af.status},
                 "video": self.grab.available, "video_error": self.grab.error,
                 "camera_model": self.settings["camera_model"], "camera_detected": model_from_name(self.link.name),
                 "camera_choices": MODELS, "lens_selection": self.settings["lens_selection"],
                 "lens_choices": lens_choices(detected_lens), "lens_calibrating": self._lens_calibrating,
+                "manual_lens": self.settings["manual_lens"],
+                "manual_lens_choices": manual_lens_choices(self.settings),
                 "autostart": autostart.enabled(), "auto_iris": self.ai_state}
 
     async def handle(self, data):
         action, v = data.get("a"), data.get("v")
         if action == "af_enable":
+            if v and self.motor.client and self.motor.client.is_connected:
+                raise ValueError("Disconnect the PDMOVIE motor before enabling camera autofocus")
             self.af.set_enabled(bool(v))
             self.save(af_enabled=bool(v))
         elif action == "af_profile":
@@ -212,7 +377,102 @@ class App:
                 self._lens_calibrating = True
                 asyncio.create_task(self.recalibrate_lens(name))
         elif action == "af_now":
+            if self.motor.connected:
+                raise ValueError("Camera autofocus is unavailable while the PDMOVIE motor is connected")
             await self.af.af_now()
+        elif action == "manual_lens":
+            if not _is_manual_lens_id(v) or (_is_custom_lens_id(v) and v not in self.settings["motor_profiles"]):
+                raise ValueError("Manual-lens profile not found")
+            if v != self.settings["manual_lens"]:
+                if self.motor_connecting or self.motor_calibrating:
+                    raise ValueError("Wait for motor calibration to finish")
+                await self.motor_af.stop()
+                await self.motor.disconnect()
+                self.motor_travel_ready = False
+                self.motor_manual_focus_ready = False
+                self.settings["manual_lens"] = v
+                self._restore_motor_profile()
+                self.save(manual_lens=v, motor_profiles=self.settings["motor_profiles"])
+                self.link.add_log(f"manual motor lens profile selected: {v}; calibrate lens before following")
+        elif action == "manual_lens_create":
+            if self.motor_connecting or self.motor_calibrating:
+                raise ValueError("Wait for motor calibration to finish")
+            lens_id = create_manual_lens_profile(self.settings, v)
+            await self.motor_af.stop()
+            await self.motor.disconnect()
+            self.motor_travel_ready = False
+            self.motor_manual_focus_ready = False
+            self.settings["manual_lens"] = lens_id
+            self._restore_motor_profile()
+            self.save(manual_lens=lens_id, motor_profiles=self.settings["motor_profiles"])
+            self.link.add_log(f"manual motor lens profile created: {lens_id}; calibrate lens before following")
+        elif action == "motor_calibrate_lens":
+            if self.motor_connecting or self.motor_calibrating:
+                raise ValueError("Motor calibration is already running")
+            if not self.grab.available:
+                raise ValueError("Blackmagic video is required for image-based focus calibration")
+            self.af.set_enabled(False)
+            self.save(af_enabled=False)
+            self.motor_connecting = not self.motor.connected
+            self.motor_calibrating = True
+            self.motor_manual_focus_ready = False
+            self.link.touch()
+            asyncio.create_task(self.calibrate_motor_lens())
+        elif action == "motor_connect":
+            if self.motor_connecting or self.motor.connected:
+                return
+            self.af.set_enabled(False)
+            self.save(af_enabled=False)
+            self.motor_connecting = True
+            self.link.touch()
+            asyncio.create_task(self.connect_motor())
+        elif action == "motor_disconnect":
+            if self.motor_calibrating:
+                raise ValueError("Wait for the motor's lens-travel calibration to finish")
+            await self.motor_af.stop()
+            await self.motor.disconnect()
+            self.motor_travel_ready = False
+            self.motor_manual_focus_ready = False
+            self.motor_error = ""
+        elif action == "motor_position":
+            if self.motor_connecting or self.motor_calibrating:
+                raise ValueError("Wait for the motor's lens-travel calibration to finish")
+            if not self.motor_travel_ready:
+                raise ValueError("Calibrate the selected lens before moving the motor")
+            await self.motor_af.stop()
+            if self.af.enabled:
+                raise ValueError("Stop camera autofocus before driving the PDMOVIE motor")
+            try:
+                position = int(v)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Motor position must be an integer") from exc
+            await self.motor.set_position(position)
+            self.motor_af.reset_learning()
+            profile = self._active_motor_profile()
+            profile["seed"] = position
+            profile["anchors"] = []
+            self.save(motor_profiles=self.settings["motor_profiles"])
+            self.motor_manual_focus_ready = True
+        elif action == "motor_follow":
+            if self.motor_connecting or self.motor_calibrating:
+                raise ValueError("Wait for the motor's lens-travel calibration to finish")
+            if v:
+                if not self.motor_travel_ready:
+                    raise ValueError("Calibrate the selected lens before following the face")
+                self.af.set_enabled(False)
+                self.save(af_enabled=False)
+                if self.motor_manual_focus_ready:
+                    await self.motor_af.learn_current_focus()
+                    self.motor_manual_focus_ready = False
+            self.motor_af.set_enabled(bool(v))
+        elif action == "motor_reset_learning":
+            await self.motor_af.stop()
+            self.motor_af.reset_learning()
+            self.motor_manual_focus_ready = False
+            profile = self._active_motor_profile()
+            profile["seed"] = None
+            profile["anchors"] = []
+            self.save(motor_profiles=self.settings["motor_profiles"])
         elif action == "aperture_step":
             # shift by 1/3 stop via absolute value (like a slider): the camera does not accept "shift"
             av = (self.link.state.get("0.2") or [None])[0]
@@ -260,6 +520,51 @@ class App:
                 raise ValueError(f"unknown action {action}")
             await self.link.send(pkt)
         self.link.add_log(f"→ {action} {v if v is not None else ''}")
+
+    async def connect_motor(self):
+        try:
+            await self.motor.connect()
+            self.motor_error = ""
+            self.link.add_log("PDMOVIE motor connected; select the mounted lens and press Calibrate this lens")
+        except Exception as exc:  # noqa: BLE001 - preserve dashboard availability
+            self.motor_error = str(exc)
+            self.link.add_log(f"PDMOVIE connection failed: {exc}")
+            await self.motor.disconnect()
+        finally:
+            self.motor_connecting = False
+            self.motor_calibrating = False
+            self.link.touch()
+
+    async def calibrate_motor_lens(self):
+        """Run physical travel calibration, then start image-based focus learning."""
+        try:
+            await self.motor_af.stop()
+            if not self.motor.connected:
+                await self.motor.connect()
+            await self.motor.calibrate_travel()
+            self.motor_travel_ready = True
+            profile = self._active_motor_profile()
+            seed = profile.get("seed")
+            self.motor_af.reset_learning()
+            profile["anchors"] = []
+            if isinstance(seed, int) and 0 <= seed <= 60000:
+                await self.motor.set_position(seed)
+                self.link.add_log(f"Returning near previous focus position {seed}")
+            else:
+                profile["seed"] = None
+            self.save(motor_profiles=self.settings["motor_profiles"])
+            self.motor_error = ""
+            self.motor_af.set_enabled(True)
+            self.link.add_log("Motor travel calibrated; automatic image focus search started")
+        except Exception as exc:  # noqa: BLE001 - report a hardware failure to the dashboard
+            self.motor_travel_ready = False
+            self.motor_error = str(exc)
+            self.link.add_log(f"Motor lens calibration failed: {exc}")
+            await self.motor.disconnect()
+        finally:
+            self.motor_connecting = False
+            self.motor_calibrating = False
+            self.link.touch()
 
     async def run_backlash(self, p):
         was = self.af.enabled
@@ -316,7 +621,8 @@ class App:
         if frame is None:
             return None
         h, w = frame.shape[:2]
-        box = self.af.status.get("box") if self.af.enabled else None
+        box = (self.motor_af.status.get("box") if self.motor_af.enabled
+               else self.af.status.get("box") if self.af.enabled else None)
         if box:
             x, y, bw, bh = box
             x0, y0, x1, y1 = x + bw * 0.15, y + bh * 0.15, x + bw * 0.85, y + bh * 0.85
@@ -418,7 +724,8 @@ class App:
     def _encode_preview(self, frame):
         h, w = frame.shape[:2]
         small = cv2.resize(frame, (640, int(h * 640 / w)))
-        box = self.af.status.get("box") if self.af.enabled else None
+        box = (self.motor_af.status.get("box") if self.motor_af.enabled
+               else self.af.status.get("box") if self.af.enabled else None)
         if box:
             x, y, bw, bh = box
             H, W = small.shape[:2]
@@ -446,6 +753,19 @@ class App:
             pass
         return resp
 
+    async def full_frame(self, request):
+        frame, _ = self.grab.latest()
+        if frame is None:
+            raise web.HTTPServiceUnavailable(text="Blackmagic video is unavailable")
+        loop = asyncio.get_running_loop()
+
+        def encode():
+            return cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 92])[1].tobytes()
+
+        jpg = await loop.run_in_executor(None, encode)
+        return web.Response(body=jpg, content_type="image/jpeg",
+                            headers={"Cache-Control": "no-store"})
+
 
 async def main():
     ap = argparse.ArgumentParser()
@@ -468,7 +788,8 @@ async def main():
     app_state = App(link, hub)
     app = web.Application()
     app.add_routes([web.get("/", app_state.index), web.get("/ws", app_state.ws),
-                    web.get("/preview.mjpg", app_state.preview)])
+                    web.get("/preview.mjpg", app_state.preview),
+                    web.get("/frame.jpg", app_state.full_frame)])
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", args.port).start()
@@ -477,10 +798,16 @@ async def main():
     if not args.no_browser:
         webbrowser.open(url)
     app_state.start()
-    await asyncio.gather(link.run(), hub.watch(), app_state.broadcaster(), app_state.autosave_trace())
+    try:
+        await asyncio.gather(link.run(), hub.watch(), app_state.broadcaster(), app_state.autosave_trace())
+    finally:
+        app_state.motor_af.set_enabled(False)
+        await app_state.motor.disconnect()
+        await runner.cleanup()
 
 
-try:
-    asyncio.run(main())
-except KeyboardInterrupt:
-    print("\nStopped.")
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("\nStopped.")

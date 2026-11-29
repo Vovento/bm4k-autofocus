@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -27,6 +27,7 @@
   button { font: inherit; color: var(--text); background: var(--card2); border: 1px solid var(--line); border-radius: 10px;
     padding: 9px 14px; cursor: pointer; transition: background .12s, border-color .12s, transform .05s; }
   button:hover { border-color: var(--dim); } button:active { transform: scale(.97); }
+  button:disabled { opacity: .45; cursor: default; transform: none; }
   button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   button.rec { font-weight: 700; padding: 10px 20px; border-radius: 99px; letter-spacing: .5px; }
   button.rec.on { background: var(--rec); border-color: var(--rec); color: #fff; animation: pulse 1.3s infinite; }
@@ -49,7 +50,7 @@
   .big { font-size: 40px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.5px; line-height: 1.1; }
   .big small { font-size: 16px; font-weight: 500; color: var(--dim); margin-left: 8px; }
   .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .row[hidden], .card[hidden] { display:none; }
+  .row[hidden], .card[hidden] { display: none; }
   .row + .row, .row + .chips, .chips + .row, .big + .row, .big + .chips { margin-top: 12px; }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; }
   .chip { padding: 7px 13px; border-radius: 99px; font-size: 14px; font-variant-numeric: tabular-nums; }
@@ -62,10 +63,6 @@
   input[type=range]::-moz-range-thumb { width: 18px; height: 18px; border-radius: 50%; background: var(--accent); border: 3px solid var(--card); }
   .lbl { color: var(--dim); font-size: 13px; min-width: 56px; }
   .val { font-variant-numeric: tabular-nums; min-width: 64px; text-align: right; }
-  .fps-marks { display: grid; grid-template-columns: repeat(6, 1fr); margin-top: 3px; color: var(--dim);
-    font-size: 12px; font-variant-numeric: tabular-nums; text-align: center; }
-  .fps-marks span:first-child { text-align: left; } .fps-marks span:last-child { text-align: right; }
-  .fps-marks .selected { color: var(--accent); font-weight: 650; }
   #recordingResolution { width: 100%; }
   #sensorFps { width: 100%; }
   #sensorControl[hidden] { display: none; }
@@ -86,6 +83,16 @@
   details { margin: 0 20px 40px; max-width: 1360px; }
   @media (min-width: 1440px) { details { margin: 0 auto 40px; } }
   summary { cursor: pointer; color: var(--dim); padding: 8px 0; }
+  #motorCard { margin: 0; max-width: none; }
+  #motorCard > summary { display: flex; align-items: center; gap: 12px; padding: 0; list-style: none;
+    font-size: 12px; font-weight: 650; text-transform: uppercase; letter-spacing: 1px; }
+  #motorCard > summary::-webkit-details-marker { display: none; }
+  #motorCard > summary::after { content: "▸"; font-size: 17px; line-height: 1; }
+  #motorCard[open] > summary::after { content: "▾"; }
+  #motorCard > summary #motorState { margin-left: auto; font-size: 12px; font-weight: 500;
+    text-transform: none; letter-spacing: 0; text-align: right; }
+  #motorCard > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
+  #motorCard > summary + .row { margin-top: 16px; }
   pre { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px; overflow: auto; font-size: 12px; max-height: 320px; }
   .off { opacity: .45; pointer-events: none; }
   button.danger { color: var(--bad); border-color: rgba(255,82,82,.45); }
@@ -102,7 +109,7 @@
 <body>
 <header>
   <h1>BM4K Autofocus</h1>
-  <span class="badge" id="link"><i class="dot"></i><span id="linkText">connection...</span></span>
+  <span class="badge" id="link"><i class="dot"></i><span id="linkText">connecting…</span></span>
   <span class="info" id="mode"></span>
   <span class="spacer"></span>
   <button class="rec" id="rec" aria-pressed="false">● REC</button>
@@ -112,15 +119,14 @@
   <div class="col">
     <div class="preview">
       <img id="pv" alt="Camera preview" src="/preview.mjpg">
-      <div class="none" id="noVideo" hidden>No video from camera</div>
+      <div class="none" id="noVideo" hidden>No camera video</div>
       <span class="tag" id="afTag"></span>
-      <button class="flip" id="flip" aria-pressed="false" title="Mirror preview (like in a mirror)">⇋ Mirror</button>
+      <button class="flip" id="flip" aria-pressed="false" title="Mirror the dashboard preview">⇋ Mirror</button>
     </div>
-
     <div class="card" id="afCard">
       <h2>Autofocus <span id="afState">off</span></h2>
       <div class="row">
-        <label class="switch"><input type="checkbox" id="afEnable" aria-label="Tracking autofocus"><i></i></label>
+        <label class="switch"><input type="checkbox" id="afEnable" aria-label="Follow face"><i></i></label>
         <span>Follow face</span>
         <span class="spacer"></span>
         <button id="afNow">Focus now</button>
@@ -128,30 +134,30 @@
       <div class="row">
         <span class="lbl">Response</span>
         <div class="seg" id="afProfile">
-          <button data-v="soft">Soft</button><button data-v="normal">Normal</button><button data-v="fast">Fast</button>
+          <button data-v="soft">Gentle</button><button data-v="normal">Normal</button><button data-v="fast">Fast</button>
         </div>
       </div>
       <div class="row">
         <span class="lbl">Method</span>
         <div class="seg" id="afMode">
-          <button data-v="precise" title="Focus from face size, then refine by sharpness; works off center">Precise</button><button data-v="camera" title="Built-in camera AF focuses near the center of the frame">Camera AF</button>
+          <button data-v="precise" title="Face-size focus with image-sharpness refinement, including off-centre faces">Precise</button><button data-v="camera" title="Camera AF targets the centre of the frame">Camera AF</button>
         </div>
       </div>
       <div class="row" style="margin-top:14px"><span class="lbl">Sharpness</span><div class="meter" style="flex:1"><b id="sharpBar"></b></div></div>
       <div class="stat">
         <div><b id="afSharp">–</b>sharpness / reference</div>
         <div><b id="afLast">–</b>last focus</div>
-        <div><b id="afCount">0</b>focus operations, <span id="afFps">0</span> fps</div>
+        <div><b id="afCount">0</b>focus actions, <span id="afFps">0</span> fps</div>
       </div>
-      <div class="note" id="afNote">The camera is aimed at the center of the frame: keep your face closer to the center.</div>
+      <div class="note" id="afNote">Camera AF targets the centre of the frame; keep the face near the centre.</div>
       <div class="note" id="afDbg" hidden></div>
     </div>
 
     <div class="card" id="audioCard">
-      <h2>Sound</h2>
+      <h2>Audio</h2>
       <div class="row" id="micRow"><span class="lbl">Microphone</span><input type="range" id="mic" min="0" max="1" step="0.01" aria-label="Microphone level"><span class="val" id="micVal">–</span></div>
       <div class="row" id="micInputRow"><span class="lbl">Input</span>
-        <select id="micInput" aria-label="Input Type">
+        <select id="micInput" aria-label="Audio input type">
           <option value="0">Built-in microphone</option><option value="1">Line input</option>
           <option value="2">Microphone, low level</option><option value="3">Microphone, high level</option>
         </select></div>
@@ -165,11 +171,12 @@
       <h2>Service</h2>
       <div class="row">
         <label class="switch"><input type="checkbox" id="autostart" aria-label="Start at login"><i></i></label>
-        <span>Run at login</span>
+        <span>Start at login</span>
       </div>
       <div class="row"><button class="danger" id="quit">Stop service</button></div>
-      <div class="note">The service maintains the camera connection and controls focus in the background. Restart it from the BM4K Autofocus icon in the Dock.</div>
+      <div class="note">The service keeps the camera link and autofocus running in the background. Restart it from the BM4K Autofocus Dock icon.</div>
     </div>
+
     <div class="card" id="equipmentCard">
       <h2>Camera & lens</h2>
       <div class="row"><span class="lbl">Camera</span><select id="cameraModel" aria-label="Blackmagic camera model" style="width:100%"></select></div>
@@ -179,6 +186,24 @@
       <div class="row"><button id="lensRecalibrate">Recalibrate attached lens</button></div>
       <div class="note">Calibration sweeps focus through its range for about a minute. Set the lens to AF first.</div>
     </div>
+
+    <details class="card" id="motorCard">
+      <summary><span>PDMOVIE focus motor</span><span id="motorState">disconnected</span></summary>
+      <div class="row">
+        <button id="motorConnect">Connect motor (no movement)</button>
+        <button id="motorDisconnect" hidden>Disconnect</button>
+      </div>
+      <div class="row" style="margin-top:12px"><span class="lbl">Manual lens</span><button id="manualLensAdd">New lens profile…</button></div>
+      <select id="manualLens" aria-label="Manual lens driven by PDMOVIE motor" style="width:100%"></select>
+      <div class="note" id="manualLensNote"></div>
+      <div class="row"><button id="motorCalibrate">Calibrate this lens</button></div>
+      <div class="note">Select or create a lens profile, install the lens and engage the motor gear, then press Calibrate. The motor will find both lens stops and the dashboard will search for sharp focus from the Blackmagic image. Connect behavior for the running service is shown below.</div>
+      <div class="row" style="margin-top:12px"><span class="lbl">Raw motor command</span><span class="val" id="motorPositionValue">–</span></div>
+      <input type="range" id="motorPosition" min="0" max="65535" step="50" value="14000" aria-label="PDMOVIE raw motor command" style="width:100%" disabled>
+      <div class="row" style="margin-top:12px"><label class="switch"><input type="checkbox" id="motorFollow" aria-label="PDMOVIE follow face" disabled><i></i></label><span>Follow face with motor</span></div>
+      <div class="row"><span class="lbl" id="motorFocusState">Off</span><span class="spacer"></span><button id="motorReset">Reset learned focus</button></div>
+      <div class="note" id="motorNote">For a manual lens, calibrate its travel on the motor, then use the motor button to select manual control with the channel light off and pause released. The slider sends absolute motor positions; it does not display measured focus distance.</div>
+    </details>
   </div>
 
   <div class="col">
@@ -186,9 +211,8 @@
       <h2>Recording format</h2>
       <div class="row"><span class="lbl">Codec & quality</span><select id="recordingCodec" aria-label="Recording codec and quality" style="width:100%"></select></div>
       <div class="row"><span class="lbl">Resolution</span><select id="recordingResolution" aria-label="Recording resolution"></select></div>
-      <div class="row" style="margin-top:14px"><span class="lbl">Project frame rate</span><span class="val" id="recordingFpsValue">–</span><span class="lbl">fps</span></div>
-      <input type="range" id="recordingFps" min="0" max="5" step="1" aria-label="Project frame rate" style="width:100%">
-      <div class="fps-marks" id="fpsMarks"><span>23.976</span><span>24</span><span>25</span><span>30</span><span>50</span><span>60</span></div>
+      <div class="row" style="margin-top:14px"><span class="lbl">Project frame rate</span></div>
+      <div class="chips" id="recordingFpsChoices" aria-label="Project frame rate"></div>
       <div id="sensorControl" hidden>
         <div class="row" style="margin-top:18px"><span class="lbl">High-speed sensor rate (off-speed)</span></div>
         <select id="sensorFps" aria-label="High-speed sensor frame rate"></select>
@@ -199,39 +223,37 @@
 
     <div class="card" id="advancedCard" hidden>
       <h2>Camera image & monitoring</h2>
-      <div class="row" id="dynamicRangeRow"><span class="lbl">Dynamic range</span><select id="dynamicRange" aria-label="Dynamic range"><option value="0">Film</option><option value="1">Video</option><option value="2">Extended Video</option></select></div>
       <div class="row" id="sharpeningRow"><span class="lbl">Sharpening</span><select id="sharpening" aria-label="Sharpening"><option value="0">Off</option><option value="1">Low</option><option value="2">Medium</option><option value="3">High</option></select></div>
       <div class="row" id="autoExposureRow"><span class="lbl">Auto exposure</span><select id="autoExposure" aria-label="Auto exposure"><option value="0">Manual</option><option value="1">Iris</option><option value="2">Shutter</option><option value="3">Iris then shutter</option><option value="4">Shutter then iris</option></select></div>
-      <div class="row" id="displayLutRow"><span class="lbl">Display LUT</span><select id="displayLut" aria-label="Display LUT"><option value="0">None</option><option value="1">Custom</option><option value="2">Film to Video</option><option value="3">Film to Extended Video</option></select><label class="switch"><input type="checkbox" id="displayLutEnabled" aria-label="Enable display LUT"><i></i></label></div>
       <div class="row" id="timecodeSourceRow"><span class="lbl">Timecode source</span><select id="timecodeSource" aria-label="Timecode source"><option value="0">Clip</option><option value="1">Timecode</option></select></div>
-      <div class="note">Only controls reported by the connected camera are shown. Display LUT affects monitoring; recording appearance depends on the codec and camera settings.</div>
+      <div class="note" id="advancedNote">The camera reports these settings over Bluetooth. Changes are checked against the camera's reply.</div>
     </div>
 
     <div class="card">
-      <h2>Aperture <span id="zoomInfo"></span></h2>
+      <h2>Iris <span id="zoomInfo"></span></h2>
       <div class="big" id="fVal">–</div>
       <div class="row">
-        <button id="apOpen" title="Open 1/3 stop">◀ Wider</button>
+        <button id="apOpen" title="Open by 1/3 stop">◀ Wider</button>
         <button id="apClose" title="Close by 1/3 stop">Narrower ▶</button>
         <span class="spacer"></span>
         <button id="autoIris">Auto iris</button>
       </div>
       <div class="note" id="aiNote" hidden></div>
-      <div class="row"><span class="lbl">Wider</span><input type="range" id="apAv" min="0.5" max="8" step="0.05" aria-label="Aperture: wider on the left, narrower on the right"><span class="lbl" style="text-align:right">Narrower</span></div>
+      <div class="row"><span class="lbl">Wider</span><input type="range" id="apAv" min="0.5" max="8" step="0.05" aria-label="Iris: wider left, narrower right"><span class="lbl" style="text-align:right">Narrower</span></div>
     </div>
 
     <div class="card">
-      <h2>Shutter speed <span id="shSpeed"></span></h2>
+      <h2>Shutter <span id="shSpeed"></span></h2>
       <div class="big" id="shAngle">–</div>
       <div class="chips" id="shChips"></div>
-      <div class="row"><span class="lbl">Angle</span><input type="range" id="shRange" min="11.25" max="360" step="0.25" aria-label="Shutter Angle"><span class="val" id="shVal">–</span></div>
+      <div class="row"><span class="lbl">Angle</span><input type="range" id="shRange" min="11.25" max="360" step="0.25" aria-label="Shutter angle"><span class="val" id="shVal">–</span></div>
     </div>
 
     <div class="card">
       <h2>ISO</h2>
       <div class="big" id="isoVal">–</div>
       <div class="chips" id="isoChips"></div>
-      <div class="note">The camera's native ISO values are 400 and 3200, which may give less noise.</div>
+      <div class="note">The camera's native ISO values are 400 and 3200.</div>
     </div>
 
     <div class="card">
@@ -248,13 +270,13 @@
 <div id="gone" hidden>
   <div class="box">
     <h2>Service stopped</h2>
-    <p>Autofocus and camera controls do not work. To start the service again, click the BM4K Autofocus button or icon in the Dock. The page will connect itself.</p>
+    <p>Autofocus and camera controls are stopped. Restart the service with this button or the BM4K Autofocus Dock icon. This page will reconnect automatically.</p>
     <a class="btn" href="bm4k://start">Start service</a>
   </div>
 </div>
 
 <details id="dbg">
-  <summary>Debugging: what the camera sends and what we sent it</summary>
+  <summary>Diagnostics: camera state and sent commands</summary>
   <pre id="dbgLog"></pre>
   <pre id="dbgRaw"></pre>
 </details>
@@ -268,11 +290,18 @@ const WB = [["Tungsten", 3200], ["Fluorescent", 4000], ["Daylight", 5600], ["Clo
 const CODEC = ["CinemaDNG", "DNxHD", "ProRes", "BRAW"];
 const BRAW = {0: "Q0", 7: "Q1", 8: "Q3", 1: "Q5", 2: "3:1", 3: "5:1", 4: "8:1", 5: "12:1"};
 const DIMS = {2: "720", 3: "1080", 4: "2K DCI", 5: "2K", 6: "UHD", 8: "4K DCI", 9: "4K"};
-const FPS_LABELS = ["23.976", "24", "25", "30", "50", "60"];
 const dragging = new Set();
 let S = null, ws = null, goneTimer = null;
-let pendingFormat = null, formatError = "", resolutionMenuKey = "", codecMenuKey = "";
-let lensMenuKey = "";
+let pendingFormat = null, formatError = "", resolutionMenuKey = "", codecMenuKey = "", fpsMenuKey = "";
+let lensMenuKey = "", manualLensMenuKey = "";
+const advancedSettings = {
+  sharpening: ["sharpening", "1.8", 0],
+  auto_exposure: ["autoExposure", "1.10", 0],
+  timecode_source: ["timecodeSource", "4.7", 0],
+};
+const pendingAdvanced = new Map();
+const rejectedAdvanced = new Set();
+let advancedError = "", advancedCamera = "";
 
 function send(a, v) { if (ws && ws.readyState === 1) ws.send(JSON.stringify({a, v})); }
 
@@ -281,20 +310,20 @@ function connect() {
   ws.onopen = () => { clearTimeout(goneTimer); $("gone").hidden = true; reloadPreview(); };
   ws.onmessage = e => { S = JSON.parse(e.data); render(); };
   ws.onclose = () => {
-    setLink("bad", "no connection to service");
-    goneTimer = setTimeout(() => { $("gone").hidden = false; }, 2000);  // short restart does not show overlay
+    setLink("bad", "service disconnected");
+    goneTimer = setTimeout(() => { $("gone").hidden = false; }, 2000);  // Ignore brief restarts.
     setTimeout(connect, 1000);
   };
 }
 
-// the preview stream is interrupted when the service or camera is restarted: open it again
+// Reopen the preview stream after a service or camera restart.
 function reloadPreview() { $("pv").src = "/preview.mjpg?" + Date.now(); }
 let hadVideo = false;
 
 function setLink(cls, text) { $("link").className = "badge " + cls; $("linkText").textContent = text; }
 const fmt = (v, d = 0) => v == null ? "–" : Number(v).toFixed(d);
 
-// slider: do not overwrite the value while dragging, send commands no more than once every 80 ms
+// Keep the local value while dragging and send no more than once per 80 ms.
 function slider(id, action, toValue, show) {
   const el = $(id); let last = 0, timer = null;
   const push = () => { send(action, toValue(el.value)); last = Date.now(); timer = null; };
@@ -321,11 +350,54 @@ function render() {
   const d = S.d, link = S.link;
   const ok = link.status === "connected";
   setLink(ok ? "ok" : link.status === "error" ? "bad" : "", ok ? link.name || "camera connected"
-    : ({search: "searching for camera...", connecting: "connecting...", error: "connection error"}[link.status] || link.status)
+    : ({search: "searching for camera…", connecting: "connecting…", error: "connection error"}[link.status] || link.status)
     + (link.detail ? ": " + link.detail : ""));
-  document.querySelectorAll(".card").forEach(c => c.classList.toggle("off", !ok && c.id !== "afCard"));
-
+  document.querySelectorAll(".card").forEach(c => c.classList.toggle("off", !ok && c.id !== "afCard" && c.id !== "motorCard"));
   $("equipmentCard").classList.remove("off");
+  const motor = S.motor || {};
+  const updatedMotorService = motor.travel_ready !== undefined;
+  const motorTravelReady = motor.travel_ready === undefined
+    ? !!(motor.connected && motor.af_enabled) : !!motor.travel_ready;
+  $("motorConnect").textContent = updatedMotorService
+    ? "Connect motor (no movement)" : "Connect motor (starts calibration)";
+  $("motorState").textContent = motor.calibrating ? "calibrating full lens travel…" : motor.connecting ? "connecting…"
+    : motor.connected ? (motorTravelReady ? "connected" : "connected · calibrate lens") : "disconnected";
+  $("motorConnect").hidden = motor.connected;
+  $("motorConnect").disabled = !!motor.connecting;
+  $("motorDisconnect").hidden = !motor.connected;
+  $("motorDisconnect").disabled = !!motor.calibrating;
+  const manualLensChoices = S.manual_lens_choices || [];
+  const nextManualLensKey = JSON.stringify(manualLensChoices);
+  if (nextManualLensKey !== manualLensMenuKey) {
+    manualLensMenuKey = nextManualLensKey;
+    $("manualLens").replaceChildren(...manualLensChoices.map(c => {
+      const o = document.createElement("option"); o.value = c.id;
+      o.textContent = c.label; return o;
+    }));
+  }
+  $("manualLens").value = S.manual_lens || "samyang-24-t15";
+  $("manualLens").disabled = !!motor.connecting || !!motor.calibrating;
+  $("manualLensAdd").disabled = !!motor.connecting || !!motor.calibrating;
+  $("motorCalibrate").disabled = !!motor.connecting || !!motor.calibrating || !S.video;
+  $("motorCalibrate").textContent = motor.calibrating ? "Calibrating…" : "Calibrate this lens";
+  const activeManualLens = manualLensChoices.find(c => c.id === S.manual_lens);
+  $("manualLensNote").textContent = activeManualLens?.status === "automatic first-run learning"
+    ? "Press Calibrate this lens, then stay still for the first image-based focus search. Check sharpness in the video app; a new lens may need further testing."
+    : "Learned points belong to this lens and motor mounting. Calibrate again after remounting or changing the gear mesh.";
+  $("motorPosition").disabled = !motor.connected || !!motor.connecting || !motorTravelReady || !!motor.af_enabled;
+  $("motorPositionValue").textContent = motor.position == null ? "–" : motor.position;
+  if (motor.position != null && !dragging.has("motorPosition")) $("motorPosition").value = motor.position;
+  $("motorFollow").disabled = !motor.connected || !!motor.connecting || !motorTravelReady || !S.video;
+  $("motorFollow").checked = !!motor.af_enabled;
+  $("motorFocusState").textContent = motor.af?.state || "Off";
+  $("motorReset").disabled = !motor.connected || !!motor.connecting || !!motor.af_enabled;
+  $("motorNote").textContent = motor.error
+    ? "Connection error: " + motor.error
+    : updatedMotorService
+      ? "Connect only opens Bluetooth; Calibrate this lens starts the physical end-stop sweep and image focus search. The slider shows raw BLE command values, not measured lens stops. Manual control requires the channel light off and pause released."
+      : "The running service still uses the previous Connect behavior, which starts a lens-stop sweep. The new Connect behavior will apply after the service restarts. Manual control requires the channel light off and pause released.";
+  $("afEnable").disabled = !!motor.connected;
+  $("afNow").disabled = !!motor.connected;
   if (!$("cameraModel").options.length) {
     const choices = [{id:"auto", label:"Auto-detect Blackmagic Pocket"},
       ...Object.entries(S.camera_choices || {}).map(([id,label]) => ({id,label:label + (id === "4k" ? " · tested" : " · experimental")}))];
@@ -411,23 +483,33 @@ function render() {
     if (confirmed) pendingFormat = null;
   }
   const shownMode = modes.find(m => m.id === (pendingFormat?.action === "recording_resolution" ? pendingFormat.value : currentMode?.id));
-  const rates = shownMode?.fps || FPS_LABELS;
+  const rates = shownMode?.fps || [];
   const shownFps = pendingFormat?.action === "recording_fps" ? pendingFormat.value : d.recording_fps;
-  if (!dragging.has("recordingFps")) {
-    const index = rates.indexOf(shownFps);
-    if (index >= 0) $("recordingFps").value = index;
-    $("recordingFpsValue").textContent = shownFps || "–";
+  const nextFpsMenuKey = JSON.stringify(rates);
+  if (nextFpsMenuKey !== fpsMenuKey) {
+    fpsMenuKey = nextFpsMenuKey;
+    $("recordingFpsChoices").replaceChildren(...rates.map(rate => {
+      const button = document.createElement("button");
+      button.className = "chip";
+      button.type = "button";
+      button.textContent = rate;
+      button.dataset.rate = rate;
+      button.setAttribute("aria-label", `${rate} frames per second`);
+      button.onclick = () => { if (rate !== S?.d.recording_fps) submitFormat("recording_fps", rate); };
+      return button;
+    }));
   }
-  $("recordingFps").max = Math.max(0, rates.length - 1);
-  [...$("fpsMarks").children].forEach((mark, index) => {
-    mark.textContent = rates[index] || "";
-    mark.classList.toggle("selected", rates[index] === shownFps);
+  [...$("recordingFpsChoices").children].forEach(button => {
+    const selected = button.dataset.rate === shownFps;
+    button.classList.toggle("sel", selected);
+    button.setAttribute("aria-pressed", selected);
+    button.disabled = !ok || !rf || !shownMode || !!pendingFormat;
   });
   if (shownMode && document.activeElement !== $("recordingResolution")) $("recordingResolution").value = shownMode.id;
   const shownCodec = pendingFormat?.action === "recording_codec" ? pendingFormat.value : currentCodec;
   if (shownCodec && document.activeElement !== $("recordingCodec")) $("recordingCodec").value = shownCodec;
   $("recordingCodec").disabled = !ok || !rf || !codecChoices.length || !!pendingFormat;
-  $("recordingResolution").disabled = $("recordingFps").disabled = !ok || !rf || !shownMode || !!pendingFormat;
+  $("recordingResolution").disabled = !ok || !rf || !shownMode || !!pendingFormat;
   $("sensorControl").hidden = !shownMode || shownMode.max_sensor_fps <= 60;
   const sensorRates = shownMode?.sensor_fps || [];
   const shownSensor = pendingFormat?.action === "sensor_fps" ? pendingFormat.value : (d.sensor_fps || "off");
@@ -453,7 +535,18 @@ function render() {
       : "These settings change the camera's recording format. The video app may use a different webcam frame rate.");
 
   const raw = /4k/i.test(link.name || "") ? (S.raw || {}) : {};
-  const advanced = [["dynamicRangeRow", "dynamicRange", "1.7"], ["sharpeningRow", "sharpening", "1.8"],
+  if (advancedCamera !== link.name) {
+    advancedCamera = link.name;
+    pendingAdvanced.clear(); rejectedAdvanced.clear(); advancedError = "";
+  }
+  for (const [action, request] of pendingAdvanced) {
+    const [, key, index] = advancedSettings[action];
+    if (Array.isArray(raw[key]) && Number(raw[key][index]) === request.value) {
+      pendingAdvanced.delete(action);
+      if (!pendingAdvanced.size) advancedError = "";
+    }
+  }
+  const advanced = [["sharpeningRow", "sharpening", "1.8"],
     ["autoExposureRow", "autoExposure", "1.10"], ["timecodeSourceRow", "timecodeSource", "4.7"]];
   let anyAdvanced = false;
   advanced.forEach(([row, control, key]) => {
@@ -461,16 +554,14 @@ function render() {
     $(row).hidden = !present;
     if (present) {
       anyAdvanced = true;
-      if (document.activeElement !== $(control)) $(control).value = String(raw[key][0]);
+      const action = Object.keys(advancedSettings).find(name => advancedSettings[name][0] === control);
+      $(control).value = String(pendingAdvanced.get(action)?.value ?? raw[key][0]);
+      $(control).disabled = rejectedAdvanced.has(control) || [...pendingAdvanced.values()].some(p => p.id === control);
     }
   });
-  const lut = raw["1.15"];
-  $("displayLutRow").hidden = !(Array.isArray(lut) && lut.length >= 2);
-  if (Array.isArray(lut) && lut.length >= 2) {
-    anyAdvanced = true;
-    if (document.activeElement !== $("displayLut")) $("displayLut").value = String(lut[0]);
-    $("displayLutEnabled").checked = !!lut[1];
-  }
+  $("advancedNote").textContent = advancedError || (pendingAdvanced.size
+    ? "Waiting for the camera to confirm the change…"
+    : "The camera reports these settings over Bluetooth. Changes are checked against the camera's reply.");
   $("advancedCard").hidden = !anyAdvanced;
 
   $("rec").classList.toggle("on", d.rec); $("rec").setAttribute("aria-pressed", d.rec);
@@ -514,7 +605,7 @@ function render() {
   $("phantomRow").hidden = !Array.isArray(raw["2.6"]);
   if (Array.isArray(raw["2.6"])) $("phantomPower").checked = !!raw["2.6"][0];
 
-  // video and autofocus
+  // Video and autofocus.
   $("autostart").checked = !!S.autostart;
   if (S.video && !hadVideo) reloadPreview();
   hadVideo = S.video;
@@ -529,13 +620,13 @@ function render() {
     [...$("afProfile").children].forEach(b => b.classList.toggle("sel", b.dataset.v === af.profile));
     [...$("afMode").children].forEach(b => b.classList.toggle("sel", b.dataset.v === af.mode));
     const precise = af.mode === "precise";
-    $("afNote").textContent = precise ? "Face tracking also works off center. If the face is hidden, focus moves to the object at the center and returns when the face reappears. Focus now holds the center for 10 seconds."
-      : "Camera AF focuses near the center of the frame. Keep your face near the center.";
+    $("afNote").textContent = precise ? "Tracks the face even away from the frame centre. If an object hides the face, focus moves to the central object and returns when the face reappears. Focus now holds the centre for 10 seconds."
+      : "Camera AF targets the centre of the frame; keep the face near the centre.";
     $("afDbg").hidden = !precise;
     const q = af.quality;
-    $("afDbg").textContent = precise ? (af.lens ? "lens " + af.lens + " · " : "") + "position " + (af.x == null ? "–" : af.x) + " · model C " + (af.C == null ? "not trained" : af.C)
-      + (q ? " · in focus " + (q.in_focus == null ? "–" : q.in_focus + "%") + " · blinking " + q.blink + "% · commands " + q.cmds + "/min · refinements " + q.refines + "/min"
-        + " · size noise: frame " + (q.noise_box == null ? "–" : q.noise_box + "%") + ", eyes " + (q.noise_eyes == null ? "–" : q.noise_eyes + "%")
+    $("afDbg").textContent = precise ? (af.lens ? "lens " + af.lens + " · " : "") + "position " + (af.x == null ? "–" : af.x) + " · model C " + (af.C == null ? "untrained" : af.C)
+      + (q ? " · in focus " + (q.in_focus == null ? "–" : q.in_focus + "%") + " · blink " + q.blink + "% · commands " + q.cmds + "/min · refinements " + q.refines + "/min"
+        + " · size noise: box " + (q.noise_box == null ? "–" : q.noise_box + "%") + ", eyes " + (q.noise_eyes == null ? "–" : q.noise_eyes + "%")
         + " · sharpness noise: face " + (q.noise_sf == null ? "–" : q.noise_sf + "%") + ", eyes " + (q.noise_se == null ? "–" : q.noise_se + "%") : "") : "";
     $("afSharp").textContent = af.sharp == null ? "–" : af.sharp + " / " + af.base;
     $("afLast").textContent = af.last_af_s == null ? "–" : af.last_af_s + " s";
@@ -545,12 +636,12 @@ function render() {
     $("sharpBar").style.background = r < 0.45 ? "var(--bad)" : r < 0.6 ? "var(--warn)" : "var(--ok)";
   }
   if ($("dbg").open) {
-    $("dbgLog").textContent = S.log.join("\n") || "(still empty)";
+    $("dbgLog").textContent = S.log.join("\n") || "(empty)";
     $("dbgRaw").textContent = Object.entries(S.raw).map(([k, v]) => k.padEnd(6) + JSON.stringify(v)).join("\n");
   }
 }
 
-// ---- controls ----
+// ---- Controls ----
 chips("isoChips", ISO.map(v => [v, v]), v => send("iso", v));
 chips("shChips", ANGLES.map(v => [v + "°", v]), v => send("shutter_angle", v));
 chips("wbChips", WB.map(([n, k]) => [`${n} ${k}`, k]), k => send("wb", {kelvin: k, tint: S.d.tint || 0}));
@@ -571,19 +662,24 @@ function submitFormat(action, value) {
     }
   }, 5000);
 }
-$("recordingFps").addEventListener("input", e => {
-  dragging.add("recordingFps");
-  const rates = S?.d.format_options.find(m => m.id === $("recordingResolution").value)?.fps || FPS_LABELS;
-  const rate = rates[Number(e.target.value)];
-  $("recordingFpsValue").textContent = rate;
-  [...$("fpsMarks").children].forEach((mark, index) => mark.classList.toggle("selected", index === Number(e.target.value)));
-});
-$("recordingFps").addEventListener("change", e => {
-  dragging.delete("recordingFps");
-  const rates = S?.d.format_options.find(m => m.id === $("recordingResolution").value)?.fps || FPS_LABELS;
-  const rate = rates[Number(e.target.value)];
-  if (rate && rate !== S?.d.recording_fps) submitFormat("recording_fps", rate);
-});
+function submitAdvanced(action, value) {
+  if (!S || pendingAdvanced.has(action)) return;
+  const [id, key, index] = advancedSettings[action];
+  const current = S.raw?.[key];
+  if (!Array.isArray(current) || Number(current[index]) === Number(value)) return;
+  const request = {id, value: Number(value)};
+  pendingAdvanced.set(action, request);
+  advancedError = "";
+  send(action, value);
+  render();
+  setTimeout(() => {
+    if (pendingAdvanced.get(action) !== request) return;
+    pendingAdvanced.delete(action);
+    rejectedAdvanced.add(id);
+    advancedError = `${$(id).getAttribute("aria-label") || action}: the camera did not apply this change. Set it on the camera. This control is unavailable until reconnecting.`;
+    if (S) render();
+  }, 4000);
+}
 $("recordingResolution").onchange = e => {
   const rf = S?.d.rec_format;
   const current = S?.d.format_options.find(m => rf && m.width === rf[2] && m.height === rf[3]
@@ -597,22 +693,44 @@ $("recordingCodec").onchange = e => {
   if (e.target.value !== active)
     submitFormat("recording_codec", e.target.value);
 };
+$("cameraModel").onchange = e => send("camera_model", e.target.value);
+$("lensSelection").onchange = e => send("lens_selection", e.target.value);
+$("lensRecalibrate").onclick = () => send("lens_recalibrate", true);
+$("manualLens").onchange = e => send("manual_lens", e.target.value);
+$("manualLensAdd").onclick = () => {
+  const label = window.prompt("Name this manual lens setup (for example, Laowa 17 mm T1.9):");
+  if (label !== null) send("manual_lens_create", label);
+};
+$("motorCalibrate").onclick = () => {
+  const selected = (S?.manual_lens_choices || []).find(c => c.id === S?.manual_lens);
+  if (selected?.status !== "automatic first-run learning" &&
+      !window.confirm("Recalibrate this lens and replace its learned focus points?")) return;
+  send("motor_calibrate_lens", true);
+};
+$("motorConnect").onclick = () => send("motor_connect", true);
+$("motorDisconnect").onclick = () => send("motor_disconnect", true);
+$("motorFollow").onchange = e => send("motor_follow", e.target.checked);
+$("motorReset").onclick = () => send("motor_reset_learning", true);
+$("motorPosition").addEventListener("input", e => {
+  dragging.add("motorPosition");
+  $("motorPositionValue").textContent = e.target.value;
+});
+$("motorPosition").addEventListener("change", e => {
+  send("motor_position", Number(e.target.value));
+  dragging.delete("motorPosition");
+});
 $("sensorFps").onchange = e => {
   if (e.target.value !== (S?.d.sensor_fps || "off")) submitFormat("sensor_fps", e.target.value);
 };
-[["dynamicRange", "dynamic_range"], ["sharpening", "sharpening"],
- ["autoExposure", "auto_exposure"], ["displayLut", "display_lut"],
+[["sharpening", "sharpening"],
+ ["autoExposure", "auto_exposure"],
  ["timecodeSource", "timecode_source"]].forEach(([id, action]) => {
-  $(id).onchange = e => send(action, Number(e.target.value));
+  $(id).onchange = e => submitAdvanced(action, Number(e.target.value));
 });
-$("displayLutEnabled").onchange = e => send("display_lut_enabled", e.target.checked);
 slider("headphoneLevel", "headphone_level", Number, v => $("headphoneValue").textContent = Math.round(v * 100) + "%");
 slider("headphoneMix", "headphone_mix", Number, v => $("headphoneMixValue").textContent = Math.round(v * 100) + "%");
 slider("speakerLevel", "speaker_level", Number, v => $("speakerValue").textContent = Math.round(v * 100) + "%");
 $("phantomPower").onchange = e => send("phantom_power", e.target.checked);
-$("cameraModel").onchange = e => send("camera_model", e.target.value);
-$("lensSelection").onchange = e => send("lens_selection", e.target.value);
-$("lensRecalibrate").onclick = () => send("lens_recalibrate", true);
 const wbSend = () => ({kelvin: Number($("kelvin").value), tint: Number($("tint").value)});
 slider("kelvin", "wb", wbSend, v => $("wbVal").firstChild.textContent = v + " K");
 slider("tint", "wb", wbSend);
@@ -628,19 +746,23 @@ $("afMode").onclick = e => e.target.dataset.v && send("af_mode", e.target.datase
 $("afProfile").onclick = e => e.target.dataset.v && send("af_profile", e.target.dataset.v);
 $("autostart").onchange = e => send("autostart", e.target.checked);
 $("quit").onclick = () => {
-  if (confirm("Stop the service?\n\nAutofocus and camera control will stop working until the service is started again (BM4K Autofocus icon in the Dock")) send("quit");
+  if (confirm("Stop the service?\n\nAutofocus and camera controls will stop until you restart it with the BM4K Autofocus Dock icon.")) send("quit");
 };
 $("micInput").onchange = e => send("mic_input", Number(e.target.value));
 $("dbg").addEventListener("toggle", () => S && render());
+try { $("motorCard").open = localStorage.getItem("bm4k-motor-card-open") === "1"; } catch (e) { /* collapsed by default */ }
+$("motorCard").addEventListener("toggle", () => {
+  try { localStorage.setItem("bm4k-motor-card-open", $("motorCard").open ? "1" : "0"); } catch (e) { /* no storage */ }
+});
 
-// mirror preview: remembered in the browser, enabled by default
+// Remember the preview mirror setting in this browser; enabled by default.
 function setMirror(on) {
   document.querySelector(".preview").classList.toggle("mirror", on);
   $("flip").setAttribute("aria-pressed", on);
-  try { localStorage.setItem("bm4k-mirror", on ? "1" : "0"); } catch (e) { /* without saving */ }
+  try { localStorage.setItem("bm4k-mirror", on ? "1" : "0"); } catch (e) { /* Storage unavailable. */ }
 }
 let mirrorOn = true;
-try { mirrorOn = localStorage.getItem("bm4k-mirror") !== "0"; } catch (e) { /* default on. */ }
+try { mirrorOn = localStorage.getItem("bm4k-mirror") !== "0"; } catch (e) { /* Keep the default. */ }
 setMirror(mirrorOn);
 $("flip").onclick = () => setMirror($("flip").getAttribute("aria-pressed") !== "true");
 

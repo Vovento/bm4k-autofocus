@@ -1,6 +1,7 @@
-"""Tracking autofocus as a controlled module: can be turned on and off from the dashboard.
+"""Dashboard-controlled face-tracking autofocus.
 
-The logic is the same as in tracker.py: sharpness and face size → when there is defocus or shift, we launch one-shot AF of the camera.
+It uses face sharpness and size to request the camera's one-shot AF after
+defocus or a substantial change in subject distance.
 """
 import asyncio
 import collections
@@ -82,14 +83,29 @@ DETECT_WIDTH = 640
 
 
 def measure(frame):
-    """(sharpness, face width, frame, distance between eyes, face sharpness, eye sharpness) or None if there is no face.
+    """Return face sharpness and geometry, or ``None`` when no face is found.
 
-    Sharpness in the first field is taken from the eye area (SHARP_SOURCE = "eyes"): it depends less on facial expressions and conversation
-    and coincides with what the focus really needs. Distances and frame are in fractions of a frame.
+    The first sharpness value follows ``SHARP_SOURCE``. Geometry is expressed
+    as fractions of the frame so it remains independent of preview size.
     """
     h, w = frame.shape[:2]
     scale = DETECT_WIDTH / w
-    found = detect_face_landmarks(cv2.resize(frame, (DETECT_WIDTH, int(h * scale))))
+    small = cv2.resize(frame, (DETECT_WIDTH, int(h * scale)))
+    found = detect_face_landmarks(small)
+    if found is None:
+        # A close-up can cut off the chin or forehead. Vision may reject that
+        # crop even though both eyes are visible. A modest border lets its
+        # landmark request recognize the same image without changing the
+        # original frame used for sharpness measurements.
+        pad = 64
+        padded = cv2.copyMakeBorder(small, pad, pad, pad, pad,
+                                    cv2.BORDER_CONSTANT, value=(12, 12, 12))
+        found = detect_face_landmarks(padded)
+        if found is not None:
+            box, iod, eyes, eye_l, eye_r, yaw, roll = found
+            def unpad(rect):
+                return (rect[0] - pad, rect[1] - pad, rect[2], rect[3]) if rect else None
+            found = (unpad(box), iod, unpad(eyes), unpad(eye_l), unpad(eye_r), yaw, roll)
     if found is None:
         return None
     (x, y, fw, fh), iod, eyes, eye_l, eye_r, yaw, roll = found
@@ -126,7 +142,7 @@ def measure(frame):
 
 
 def roi_metrics(frame):
-    """The sharpness of the central area and its "imprint" (24x18, without brightness and contrast): it shows that there is another object in the center."""
+    """Return centre sharpness and a normalized fingerprint for subject changes."""
     h, w = frame.shape[:2]
     gray = cv2.cvtColor(frame[int(ROI[1] * h):int(ROI[3] * h), int(ROI[0] * w):int(ROI[2] * w)], cv2.COLOR_BGR2GRAY)
     small = cv2.resize(gray, (24, 18), interpolation=cv2.INTER_AREA).astype(np.float32)
@@ -208,10 +224,7 @@ class FaceAF:
         self._publish(af_count=self.status["af_count"] + 1)
 
     async def sweep(self, lo=0.7, hi=0.95, step=0.01, settle=0.7):
-        """Looping through focus positions: face sharpness and camera distance indication (12.12). For calibration and debugging.
-
-        Tracking must be turned off for this time (this is done by the caller).
-        """
+        """Sweep focus positions for calibration or diagnosis while tracking is off."""
         rows = []
         self._publish(sweep=None, state="scanning focus range...")
         await self.link.send(packet(0, 0, 128, [max(0.0, lo - 0.05)])) # approach is always from below
@@ -363,12 +376,10 @@ class FaceAF:
         return (xa + xb) / 2 + sigma ** 2 * math.log(sb / sa) / (xb - xa)
 
     async def _refine(self, x0, s0, size_ref, prefer, wide=False, sigma=SIGMA):
-        """Find the peak of sharpness in two or three tests, moving monotonously (without rocking back and forth over long distances).
+        """Find a sharpness peak with two or three monotonic, small probes.
 
-        The step of the first sample is a fraction of the width of the bell sigma (no more than 0.03: large samples are noticeable on the screen). If she ain't better
-        original, the reverse side is checked. Based on two points with growth, the position of the peak is calculated, we go there with one test;
-        the result is the top of the parabola in terms of ln (sharpness) or the best point. s0 - sharpness at x0 (it has already been measured by tracking).
-        Returns (position, sharpness, direction: +1/−1, 0 - stayed in place) or None if the face moved.
+        Return ``(position, sharpness, direction)`` or ``None`` if face motion
+        invalidates the measurement.
         """
         d = min(max((1.0 if wide else 0.55) * sigma, 0.008), 0.03)
         pts = {round(x0, 4): s0}
@@ -414,7 +425,14 @@ class FaceAF:
         moved_dir = 0 if abs(x_star - x0) < 0.006 else (1 if x_star > x0 else -1)
         return x_star, pts[best], moved_dir
 
-    async def _seed(self, model, f):
+    def _camera_focus_x(self, model):
+        """Estimate the position reached by camera AF from its distance report."""
+        distance = parse_mm(self.link.state.get("12.12"))
+        if distance is None or distance >= INFINITY_MM:
+            return None
+        return min(max(x_from_distance(distance) + model.shift, X_MIN), X_MAX)
+
+    async def _seed(self, model, f, *, learn=True):
         """Timing the camera's built-in AF and writing the result to the model. Returns (sharpness, size) or None."""
         try:
             base = await self._run_af("model training")
@@ -422,7 +440,9 @@ class FaceAF:
             return None
         if base and base[0] >= MIN_GOOD:
             await asyncio.sleep(0.3)
-            if model.add(parse_mm(self.link.state.get("12.12")), base[1], f):
+            if self._camera_focus_x(model) is not None:
+                if learn:
+                    model.add(parse_mm(self.link.state.get("12.12")), base[1], f)
                 model.q_verified(f, base[0] * base[1])
                 self._verified_at = time.monotonic()
                 return base
@@ -465,7 +485,7 @@ class FaceAF:
         return (statistics.median(h[0] for h in hist), hist[-1][1]) if hist else None
 
     async def _object_step(self, o, now):
-        """One frame in the "subject in the center" mode: we monitor the sharpness of the center and trigger the camera's AF when it changes or becomes out of focus."""
+        """Maintain focus on a stationary centre object while the face is absent."""
         sharp, sig = self._roi
         if o["manual"] and o["sig"] is None: # AF on the button has already been sent: the current image is the original one, no need for a second AF
             o["sig"], o["last_af"] = sig, now
@@ -508,10 +528,10 @@ class FaceAF:
         return parse_mm(self.link.state.get("12.10"))
 
     async def calibrate_lens(self, slug, name):
-        """Auto-calibration of the new lens: search Focus 0...0.97, a curve is plotted based on the distance readings (12.12).
+        """Build a new lens profile from its reported focus-distance sweep.
 
-        The face is not needed; the focus travels the entire stroke (about a minute), so it is performed once for a new lens.
-        If the camera does not send distances for this lens, the profile is marked no_distance and tracking is carried out by the camera’s built-in AF.
+        It moves focus through the range once. Lenses that do not report
+        distance are marked ``no_distance`` and use the camera AF fallback.
         """
         self._publish(state="calibrating a new lens (about a minute)...", box=None)
         self.link.add_log(f"new lens “{name}”: calibration (focus search 0…1)")
@@ -726,10 +746,12 @@ class FaceAF:
                 if self._rebase: # manual launch of AF: it has already been sent, we are waiting for the result and learning from it
                     self._rebase = False
                     base = await self._settle()
-                    if base and base[0] >= MIN_GOOD and model.add(parse_mm(self.link.state.get("12.12")), base[1], f):
-                        ref, x_cmd = base, model.target_x(base[1], f)
+                    if base and base[0] >= MIN_GOOD and self._camera_focus_x(model) is not None \
+                            and model.add(parse_mm(self.link.state.get("12.12")), base[1], f):
+                        ref, x_cmd = base, self._camera_focus_x(model)
                         anchor = (x_cmd, base[1])
                         ref_hi = ref
+                        verified.clear()
                     reset_windows()
                     continue
 
@@ -737,9 +759,10 @@ class FaceAF:
                     self._publish(state="training a model (AF camera)…")
                     base = await self._seed(model, f)
                     if base:
-                        ref, x_cmd = base, model.target_x(base[1], f)
+                        ref, x_cmd = base, self._camera_focus_x(model)
                         anchor = (x_cmd, base[1])
                         ref_hi = ref
+                        verified.clear()
                     reset_windows()
                     continue
 
@@ -753,9 +776,10 @@ class FaceAF:
                         self._publish(state="zoom stopped: focusing...")
                         base = await self._seed(model, f)
                         if base:
-                            ref, x_cmd = base, model.target_x(base[1], f)
+                            ref, x_cmd = base, self._camera_focus_x(model)
                             anchor = (x_cmd, base[1])
                             ref_hi = ref
+                            verified.clear()
                             last_cmd = last_refine = time.monotonic()
                         reset_windows()
                         continue
@@ -880,11 +904,16 @@ class FaceAF:
                                           f"C={model.C:.2f}")
                     else:
                         self.link.add_log("precise aiming did not find sharpness: camera AF helps")
-                        base = await self._seed(model, f)
+                        base = await self._seed(model, f, learn=False)
                         if base:
-                            ref, x_cmd = base, model.target_x(base[1], f)
+                            ref, x_cmd = base, self._camera_focus_x(model)
                             anchor = (x_cmd, base[1])
-                        ref_hi = ref
+                            ref_hi = ref
+                            verified.clear()
+                            x_s = x_cmd
+                            last_cmd = last_verified = time.monotonic()
+                            hold_until = last_cmd + REFINE_HOLD
+                            nochange = 0
                     continue
                 self.status["dbg"] = {"still": still, "slow_n": len(slow), "qbest": round(qb, 1) if qb else None,
                                       "q": round((slow_med or 0) * size, 1), "soft": bool(soft),
