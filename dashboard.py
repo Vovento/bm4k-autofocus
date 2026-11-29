@@ -23,6 +23,7 @@ import autostart
 from autofocus import PROFILES, FaceAF
 from camera import CameraLink, LinkError, SimLink
 from camera_format import current_fps, current_sensor_fps, format_packet, options as format_options
+from camera_settings import codec_options, control_packet
 from protocol import packet
 from video import VideoHub
 
@@ -115,6 +116,7 @@ class App:
             "recording_fps": current_fps(s.get("1.9")),
             "sensor_fps": current_sensor_fps(s.get("1.9")),
             "format_options": format_options((s.get("10.0") or [None])[0]) if "4k" in self.link.name.casefold() else [],
+            "codec_options": codec_options(s) if "4k" in self.link.name.casefold() and s.get("10.0") and s.get("1.9") else [],
             "rec": bool(transport and transport[0] == 2),
             "mic": first("2.0"),
             "mic_input": first("2.4"),
@@ -175,6 +177,12 @@ class App:
             selected = ({"fps": v} if action == "recording_fps" else
                         {"resolution": v} if action == "recording_resolution" else {"sensor_fps": v})
             await self.link.send(format_packet(self.link.state.get("1.9"), codec, **selected))
+        elif action in ("recording_codec", "dynamic_range", "sharpening", "auto_exposure",
+                        "display_lut", "display_lut_enabled", "timecode_source",
+                        "headphone_level", "headphone_mix", "speaker_level", "phantom_power"):
+            if "4k" not in self.link.name.casefold():
+                raise ValueError("These settings have only been validated for BMPCC 4K")
+            await self.link.send(control_packet(self.link.state, action, v))
         else:
             pkt = build(action, v)
             if pkt is None:

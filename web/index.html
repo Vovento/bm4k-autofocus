@@ -49,6 +49,7 @@
   .big { font-size: 40px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.5px; line-height: 1.1; }
   .big small { font-size: 16px; font-weight: 500; color: var(--dim); margin-left: 8px; }
   .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .row[hidden], .card[hidden] { display:none; }
   .row + .row, .row + .chips, .chips + .row, .big + .row, .big + .chips { margin-top: 12px; }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; }
   .chip { padding: 7px 13px; border-radius: 99px; font-size: 14px; font-variant-numeric: tabular-nums; }
@@ -148,12 +149,16 @@
 
     <div class="card" id="audioCard">
       <h2>Sound</h2>
-      <div class="row"><span class="lbl">Microphone</span><input type="range" id="mic" min="0" max="1" step="0.01" aria-label="Microphone level"><span class="val" id="micVal">–</span></div>
-      <div class="row"><span class="lbl">Input</span>
+      <div class="row" id="micRow"><span class="lbl">Microphone</span><input type="range" id="mic" min="0" max="1" step="0.01" aria-label="Microphone level"><span class="val" id="micVal">–</span></div>
+      <div class="row" id="micInputRow"><span class="lbl">Input</span>
         <select id="micInput" aria-label="Input Type">
           <option value="0">Built-in microphone</option><option value="1">Line input</option>
           <option value="2">Microphone, low level</option><option value="3">Microphone, high level</option>
         </select></div>
+      <div class="row" id="headphoneRow" hidden><span class="lbl">Headphones</span><input type="range" id="headphoneLevel" min="0" max="1" step="0.01" aria-label="Headphone level"><span class="val" id="headphoneValue">–</span></div>
+      <div class="row" id="headphoneMixRow" hidden><span class="lbl">Program mix</span><input type="range" id="headphoneMix" min="0" max="1" step="0.01" aria-label="Headphone program mix"><span class="val" id="headphoneMixValue">–</span></div>
+      <div class="row" id="speakerRow" hidden><span class="lbl">Speaker</span><input type="range" id="speakerLevel" min="0" max="1" step="0.01" aria-label="Speaker level"><span class="val" id="speakerValue">–</span></div>
+      <div class="row" id="phantomRow" hidden><span class="lbl">Phantom power</span><label class="switch"><input type="checkbox" id="phantomPower" aria-label="Phantom power"><i></i></label></div>
     </div>
 
     <div class="card" id="svcCard">
@@ -170,6 +175,7 @@
   <div class="col">
     <div class="card" id="formatCard">
       <h2>Recording format</h2>
+      <div class="row"><span class="lbl">Codec & quality</span><select id="recordingCodec" aria-label="Recording codec and quality" style="width:100%"></select></div>
       <div class="row"><span class="lbl">Resolution</span><select id="recordingResolution" aria-label="Recording resolution"></select></div>
       <div class="row" style="margin-top:14px"><span class="lbl">Project frame rate</span><span class="val" id="recordingFpsValue">–</span><span class="lbl">fps</span></div>
       <input type="range" id="recordingFps" min="0" max="5" step="1" aria-label="Project frame rate" style="width:100%">
@@ -180,6 +186,16 @@
         <div class="note">120 fps captures 120 frames each second, but the clip plays at the project frame rate. Off-speed recording may lose audio sync.</div>
       </div>
       <div class="note" id="formatNote">These settings change the camera's recording format. The video app may use a different webcam frame rate.</div>
+    </div>
+
+    <div class="card" id="advancedCard" hidden>
+      <h2>Camera image & monitoring</h2>
+      <div class="row" id="dynamicRangeRow"><span class="lbl">Dynamic range</span><select id="dynamicRange" aria-label="Dynamic range"><option value="0">Film</option><option value="1">Video</option><option value="2">Extended Video</option></select></div>
+      <div class="row" id="sharpeningRow"><span class="lbl">Sharpening</span><select id="sharpening" aria-label="Sharpening"><option value="0">Off</option><option value="1">Low</option><option value="2">Medium</option><option value="3">High</option></select></div>
+      <div class="row" id="autoExposureRow"><span class="lbl">Auto exposure</span><select id="autoExposure" aria-label="Auto exposure"><option value="0">Manual</option><option value="1">Iris</option><option value="2">Shutter</option><option value="3">Iris then shutter</option><option value="4">Shutter then iris</option></select></div>
+      <div class="row" id="displayLutRow"><span class="lbl">Display LUT</span><select id="displayLut" aria-label="Display LUT"><option value="0">None</option><option value="1">Custom</option><option value="2">Film to Video</option><option value="3">Film to Extended Video</option></select><label class="switch"><input type="checkbox" id="displayLutEnabled" aria-label="Enable display LUT"><i></i></label></div>
+      <div class="row" id="timecodeSourceRow"><span class="lbl">Timecode source</span><select id="timecodeSource" aria-label="Timecode source"><option value="0">Clip</option><option value="1">Timecode</option></select></div>
+      <div class="note">Only controls reported by the connected camera are shown. Display LUT affects monitoring; recording appearance depends on the codec and camera settings.</div>
     </div>
 
     <div class="card">
@@ -246,7 +262,7 @@ const DIMS = {2: "720", 3: "1080", 4: "2K DCI", 5: "2K", 6: "UHD", 8: "4K DCI", 
 const FPS_LABELS = ["23.976", "24", "25", "30", "50", "60"];
 const dragging = new Set();
 let S = null, ws = null, goneTimer = null;
-let pendingFormat = null, formatError = "", resolutionMenuKey = "";
+let pendingFormat = null, formatError = "", resolutionMenuKey = "", codecMenuKey = "";
 
 function send(a, v) { if (ws && ws.readyState === 1) ws.send(JSON.stringify({a, v})); }
 
@@ -313,6 +329,18 @@ function render() {
   $("mode").textContent = parts.join(" · ");
 
   const modes = d.format_options || [];
+  const codecChoices = d.codec_options || [];
+  const currentCodec = d.codec?.length >= 2
+    ? codecChoices.find(c => c.codec === d.codec[0] && c.variant === d.codec[1])?.id : null;
+  const codecKey = JSON.stringify(codecChoices.map(c => [c.id, c.label]));
+  if (codecKey !== codecMenuKey) {
+    codecMenuKey = codecKey;
+    $("recordingCodec").replaceChildren(...codecChoices.map(c => {
+      const option = document.createElement("option");
+      option.value = c.id; option.textContent = c.label;
+      return option;
+    }));
+  }
   const currentMode = modes.find(m => rf && m.width === rf[2] && m.height === rf[3]
     && m.windowed === !!(rf[4] & 16));
   const menuKey = JSON.stringify(modes.map(m => [m.id, m.label]));
@@ -327,6 +355,8 @@ function render() {
   if (pendingFormat) {
     const confirmed = pendingFormat.action === "recording_fps"
       ? d.recording_fps === pendingFormat.value
+      : pendingFormat.action === "recording_codec"
+        ? currentCodec === pendingFormat.value
       : pendingFormat.action === "sensor_fps"
         ? (d.sensor_fps || "off") === pendingFormat.value
         : currentMode && currentMode.id === pendingFormat.value;
@@ -346,6 +376,9 @@ function render() {
     mark.classList.toggle("selected", rates[index] === shownFps);
   });
   if (shownMode && document.activeElement !== $("recordingResolution")) $("recordingResolution").value = shownMode.id;
+  const shownCodec = pendingFormat?.action === "recording_codec" ? pendingFormat.value : currentCodec;
+  if (shownCodec && document.activeElement !== $("recordingCodec")) $("recordingCodec").value = shownCodec;
+  $("recordingCodec").disabled = !ok || !rf || !codecChoices.length || !!pendingFormat;
   $("recordingResolution").disabled = $("recordingFps").disabled = !ok || !rf || !shownMode || !!pendingFormat;
   $("sensorControl").hidden = !shownMode || shownMode.max_sensor_fps <= 60;
   const sensorRates = shownMode?.sensor_fps || [];
@@ -367,7 +400,30 @@ function render() {
   $("formatNote").textContent = formatError || (pendingFormat ? "Waiting for camera confirmation…"
     : !modes.length ? "Recording-format controls are available for BMPCC 4K with BRAW or ProRes."
     : !rf ? "Waiting for the camera's recording format…"
-    : "These settings change the camera's recording format. The video app may use a different webcam frame rate.");
+    : codecChoices.length && !codecChoices.some(c => c.codec === 2)
+      ? "Choose 4K DCI, UHD, or HD to switch to ProRes. The video app may use a different webcam frame rate."
+      : "These settings change the camera's recording format. The video app may use a different webcam frame rate.");
+
+  const raw = /4k/i.test(link.name || "") ? (S.raw || {}) : {};
+  const advanced = [["dynamicRangeRow", "dynamicRange", "1.7"], ["sharpeningRow", "sharpening", "1.8"],
+    ["autoExposureRow", "autoExposure", "1.10"], ["timecodeSourceRow", "timecodeSource", "4.7"]];
+  let anyAdvanced = false;
+  advanced.forEach(([row, control, key]) => {
+    const present = Array.isArray(raw[key]) && raw[key].length > 0;
+    $(row).hidden = !present;
+    if (present) {
+      anyAdvanced = true;
+      if (document.activeElement !== $(control)) $(control).value = String(raw[key][0]);
+    }
+  });
+  const lut = raw["1.15"];
+  $("displayLutRow").hidden = !(Array.isArray(lut) && lut.length >= 2);
+  if (Array.isArray(lut) && lut.length >= 2) {
+    anyAdvanced = true;
+    if (document.activeElement !== $("displayLut")) $("displayLut").value = String(lut[0]);
+    $("displayLutEnabled").checked = !!lut[1];
+  }
+  $("advancedCard").hidden = !anyAdvanced;
 
   $("rec").classList.toggle("on", d.rec); $("rec").setAttribute("aria-pressed", d.rec);
   $("rec").textContent = d.rec ? "■ STOP" : "● REC";
@@ -377,7 +433,10 @@ function render() {
   $("zoomInfo").textContent = [d.lens, d.zoom_text].filter(Boolean).join(" · ");
   setSlider("apAv", d.av);
   $("aiNote").textContent = S.auto_iris || ""; $("aiNote").hidden = !S.auto_iris;
-  $("audioCard").hidden = d.mic == null && d.mic_input == null;
+  $("audioCard").hidden = d.mic == null && d.mic_input == null &&
+    !["2.1", "2.2", "2.3", "2.6"].some(key => raw[key] != null);
+  $("micRow").hidden = d.mic == null;
+  $("micInputRow").hidden = d.mic_input == null;
 
   $("shAngle").innerHTML = d.shutter_angle == null ? "–" : fmt(d.shutter_angle, d.shutter_angle % 1 ? 1 : 0) + "°";
   const speed = fps && d.shutter_angle ? Math.round(fps * 360 / d.shutter_angle) : d.shutter_speed;
@@ -396,6 +455,16 @@ function render() {
 
   setSlider("mic", d.mic); $("micVal").textContent = d.mic == null ? "–" : Math.round(d.mic * 100) + "%";
   if (d.mic_input != null && document.activeElement !== $("micInput")) $("micInput").value = d.mic_input;
+  [["headphoneRow", "headphoneLevel", "headphoneValue", "2.1"],
+   ["headphoneMixRow", "headphoneMix", "headphoneMixValue", "2.2"],
+   ["speakerRow", "speakerLevel", "speakerValue", "2.3"]].forEach(([row, sliderId, valueId, key]) => {
+    const value = Array.isArray(raw[key]) ? raw[key][0] : null;
+    $(row).hidden = value == null;
+    setSlider(sliderId, value);
+    $(valueId).textContent = value == null ? "–" : Math.round(value * 100) + "%";
+  });
+  $("phantomRow").hidden = !Array.isArray(raw["2.6"]);
+  if (Array.isArray(raw["2.6"])) $("phantomPower").checked = !!raw["2.6"][0];
 
   // video and autofocus
   $("autostart").checked = !!S.autostart;
@@ -473,9 +542,26 @@ $("recordingResolution").onchange = e => {
     && m.windowed === !!(rf[4] & 16));
   if (e.target.value !== current?.id) submitFormat("recording_resolution", e.target.value);
 };
+$("recordingCodec").onchange = e => {
+  const current = S?.d.codec;
+  const active = current?.length >= 2
+    ? S.d.codec_options.find(c => c.codec === current[0] && c.variant === current[1])?.id : null;
+  if (e.target.value !== active)
+    submitFormat("recording_codec", e.target.value);
+};
 $("sensorFps").onchange = e => {
   if (e.target.value !== (S?.d.sensor_fps || "off")) submitFormat("sensor_fps", e.target.value);
 };
+[["dynamicRange", "dynamic_range"], ["sharpening", "sharpening"],
+ ["autoExposure", "auto_exposure"], ["displayLut", "display_lut"],
+ ["timecodeSource", "timecode_source"]].forEach(([id, action]) => {
+  $(id).onchange = e => send(action, Number(e.target.value));
+});
+$("displayLutEnabled").onchange = e => send("display_lut_enabled", e.target.checked);
+slider("headphoneLevel", "headphone_level", Number, v => $("headphoneValue").textContent = Math.round(v * 100) + "%");
+slider("headphoneMix", "headphone_mix", Number, v => $("headphoneMixValue").textContent = Math.round(v * 100) + "%");
+slider("speakerLevel", "speaker_level", Number, v => $("speakerValue").textContent = Math.round(v * 100) + "%");
+$("phantomPower").onchange = e => send("phantom_power", e.target.checked);
 const wbSend = () => ({kelvin: Number($("kelvin").value), tint: Number($("tint").value)});
 slider("kelvin", "wb", wbSend, v => $("wbVal").firstChild.textContent = v + " K");
 slider("tint", "wb", wbSend);

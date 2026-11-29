@@ -2,7 +2,7 @@
 
 Use a **Blackmagic Pocket Cinema Camera 4K as a webcam on macOS**, with face-tracking autofocus and a local camera control dashboard. The camera supplies the video feed over USB-C; BM4K Autofocus adjusts the lens over Bluetooth while you use that feed in Zoom or another video app.
 
-BM4K Autofocus watches the Blackmagic video feed with Apple Vision, tracks a face, evaluates sharpness, and sends focus commands over Bluetooth Low Energy. The browser dashboard shows the camera preview and controls focus, iris, shutter angle, ISO, white balance, recording format, recording and microphone level.
+BM4K Autofocus watches the Blackmagic video feed with Apple Vision, tracks a face, evaluates sharpness, and sends focus commands over Bluetooth Low Energy. The browser dashboard shows the camera preview and controls focus, iris, shutter angle, ISO, white balance, recording format, codec and quality, recording, and camera image, monitoring and audio settings.
 
 **This is not a virtual webcam or a video forwarding app.** Select the Pocket Cinema Camera itself as the video source in Zoom or another app; BM4K Autofocus runs alongside it to control the camera. The dashboard and face tracking use the same Blackmagic video feed. Built-in Mac, iPhone and generic capture cameras are rejected as autofocus sources.
 
@@ -51,11 +51,17 @@ If you have another lens or a BMPCC 6K, read [Lens profiles and compatibility](#
 
 ## Recording format controls
 
-With a connected **BMPCC 4K**, the dashboard can change recording resolution and project frame rate (23.976, 24, 25, 30, 50 or 60 fps). The resolution list follows the current BRAW or ProRes codec and keeps the camera's reported settings in sync with the controls. These controls have not been validated on 6K bodies.
+With a connected **BMPCC 4K**, the dashboard can change recording codec and quality: **ProRes 422 HQ, 422, LT or Proxy**, and **Blackmagic RAW Q0, Q1, Q3, Q5, 3:1, 5:1, 8:1 or 12:1**. It also controls recording resolution and project frame rate (23.976, 24, 25, 30, 50 or 60 fps). The codec choices follow the current resolution and sensor scan; the resolution list follows the current codec. The dashboard waits for the camera to report each format change. These controls have not been validated on 6K bodies.
 
 The camera also has a separate **off-speed sensor frame rate**. For example, choose **HD windowed** or **2.6K 16:9**, then select **120 fps** under **High-speed sensor rate**. Other modes top out at 60 fps (4K DCI/UHD), 75 fps (4K 2.4:1), or 80 fps (2.8K anamorphic). HD ProRes with the full sensor remains limited to 60 fps. Switching to a mode with a lower maximum automatically turns off an unsupported off-speed rate.
 
 Off-speed 120/24 captures 120 sensor frames per second but plays the recorded clip at the 24 fps project rate, producing slow motion; audio may not stay in sync. This **does not guarantee a 120 fps USB webcam feed** in Zoom, OBS, or another video app. The app does not control the frame rate negotiated by those apps. See the [BMPCC 4K maximum sensor frame rate table](https://documents.blackmagicdesign.com/UserManuals/BlackmagicPocketCinemaCamera4KManual.pdf) and [Blackmagic Camera Control protocol](https://documents.blackmagicdesign.com/DeveloperManuals/BlackmagicCameraControl.pdf).
+
+## Other remote camera settings
+
+The dashboard also exposes **dynamic range, sharpening, auto exposure, display LUT and timecode source**, plus **headphone level, headphone program mix, speaker level and phantom power** when the connected camera reports those settings over Bluetooth. Controls without a camera state are hidden. Focus, iris, shutter, ISO, white balance, recording, microphone level and input remain available as before.
+
+The Blackmagic Camera Control protocol describes commands for several camera families. This dashboard exposes only the settings above for the BMPCC 4K; it does not claim support for every generic protocol command, storage operation or live-streaming command. A display LUT changes monitoring; whether that look is recorded depends on the camera's codec and settings. Codec switching and the additional controls have been checked with the protocol encoder and dashboard simulator, but still need verification on a physical BMPCC 4K. Please report camera model, firmware, selected resolution and codec if a setting is rejected or not reflected back.
 
 ## Requirements
 
@@ -99,11 +105,11 @@ BMPCC 6K support is a possible community extension, not a tested feature. Device
 | `dashboard.py`, `web/` | local control panel, WebSocket status and preview |
 | `autofocus.py`, `focusmodel.py` | tracking logic and per-lens model |
 | `video.py`, `bmcc.py` | Blackmagic video capture and Apple Vision face detection |
-| `camera.py`, `camera_format.py`, `protocol.py` | Bluetooth Camera Control link, recording modes and packet encoding |
+| `camera.py`, `camera_format.py`, `camera_settings.py`, `protocol.py` | Bluetooth Camera Control link, recording modes, settings and packet encoding |
 | `profiles/` | measured lens profiles; only the tested Sigma profile is shipped |
 | `build_app.py`, `autostart.py`, `assets/` | macOS Dock and service app builders |
 | `tests/` | protocol, model and camera selection checks |
 
-Run the offline checks with `.venv/bin/python tests/test_protocol.py`, `.venv/bin/python tests/test_camera_format.py`, `.venv/bin/python tests/test_focusmodel.py` and `.venv/bin/python tests/test_video_devices.py`. Hardware behaviour requires an actual camera and lens.
+Run the offline checks with `.venv/bin/python tests/test_protocol.py`, `.venv/bin/python tests/test_camera_format.py`, `.venv/bin/python tests/test_camera_settings.py`, `.venv/bin/python tests/test_focusmodel.py` and `.venv/bin/python tests/test_video_devices.py`. Hardware behaviour requires an actual camera and lens.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for lens test reports and privacy guidelines. Released under the [MIT License](LICENSE).
