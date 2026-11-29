@@ -22,6 +22,7 @@ from aiohttp import WSMsgType, web
 import autostart
 from autofocus import PROFILES, FaceAF
 from camera import CameraLink, LinkError, SimLink
+from camera_format import current_fps, current_sensor_fps, format_packet, options as format_options
 from protocol import packet
 from video import VideoHub
 
@@ -111,6 +112,9 @@ class App:
             "lens": s.get("12.9") if isinstance(s.get("12.9"), str) else None,
             "zoom_text": s.get("12.11") if isinstance(s.get("12.11"), str) else None,
             "rec_format": s.get("1.9"),
+            "recording_fps": current_fps(s.get("1.9")),
+            "sensor_fps": current_sensor_fps(s.get("1.9")),
+            "format_options": format_options((s.get("10.0") or [None])[0]) if "4k" in self.link.name.casefold() else [],
             "rec": bool(transport and transport[0] == 2),
             "mic": first("2.0"),
             "mic_input": first("2.4"),
@@ -164,6 +168,13 @@ class App:
             current = list(self.link.state.get("10.1") or [0, 0])
             current[0] = 2 if v else 0
             await self.link.send(packet(10, 1, 1, current))
+        elif action in ("recording_fps", "recording_resolution", "sensor_fps"):
+            if self.link.name and "4k" not in self.link.name.casefold():
+                raise ValueError("These recording modes have only been verified for BMPCC 4K")
+            codec = (self.link.state.get("10.0") or [None])[0]
+            selected = ({"fps": v} if action == "recording_fps" else
+                        {"resolution": v} if action == "recording_resolution" else {"sensor_fps": v})
+            await self.link.send(format_packet(self.link.state.get("1.9"), codec, **selected))
         else:
             pkt = build(action, v)
             if pkt is None:

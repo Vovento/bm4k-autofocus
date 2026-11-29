@@ -61,6 +61,13 @@
   input[type=range]::-moz-range-thumb { width: 18px; height: 18px; border-radius: 50%; background: var(--accent); border: 3px solid var(--card); }
   .lbl { color: var(--dim); font-size: 13px; min-width: 56px; }
   .val { font-variant-numeric: tabular-nums; min-width: 64px; text-align: right; }
+  .fps-marks { display: grid; grid-template-columns: repeat(6, 1fr); margin-top: 3px; color: var(--dim);
+    font-size: 12px; font-variant-numeric: tabular-nums; text-align: center; }
+  .fps-marks span:first-child { text-align: left; } .fps-marks span:last-child { text-align: right; }
+  .fps-marks .selected { color: var(--accent); font-weight: 650; }
+  #recordingResolution { width: 100%; }
+  #sensorFps { width: 100%; }
+  #sensorControl[hidden] { display: none; }
   .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
   .seg button { border: 0; border-radius: 0; background: transparent; padding: 7px 13px; }
   .seg button.sel { background: var(--accent-d); color: var(--accent); font-weight: 650; }
@@ -161,6 +168,20 @@
   </div>
 
   <div class="col">
+    <div class="card" id="formatCard">
+      <h2>Recording format</h2>
+      <div class="row"><span class="lbl">Resolution</span><select id="recordingResolution" aria-label="Recording resolution"></select></div>
+      <div class="row" style="margin-top:14px"><span class="lbl">Project frame rate</span><span class="val" id="recordingFpsValue">–</span><span class="lbl">fps</span></div>
+      <input type="range" id="recordingFps" min="0" max="5" step="1" aria-label="Project frame rate" style="width:100%">
+      <div class="fps-marks" id="fpsMarks"><span>23.976</span><span>24</span><span>25</span><span>30</span><span>50</span><span>60</span></div>
+      <div id="sensorControl" hidden>
+        <div class="row" style="margin-top:18px"><span class="lbl">High-speed sensor rate (off-speed)</span></div>
+        <select id="sensorFps" aria-label="High-speed sensor frame rate"></select>
+        <div class="note">120 fps captures 120 frames each second, but the clip plays at the project frame rate. Off-speed recording may lose audio sync.</div>
+      </div>
+      <div class="note" id="formatNote">These settings change the camera's recording format. The video app may use a different webcam frame rate.</div>
+    </div>
+
     <div class="card">
       <h2>Aperture <span id="zoomInfo"></span></h2>
       <div class="big" id="fVal">–</div>
@@ -222,8 +243,10 @@ const WB = [["Tungsten", 3200], ["Fluorescent", 4000], ["Daylight", 5600], ["Clo
 const CODEC = ["CinemaDNG", "DNxHD", "ProRes", "BRAW"];
 const BRAW = {0: "Q0", 7: "Q1", 8: "Q3", 1: "Q5", 2: "3:1", 3: "5:1", 4: "8:1", 5: "12:1"};
 const DIMS = {2: "720", 3: "1080", 4: "2K DCI", 5: "2K", 6: "UHD", 8: "4K DCI", 9: "4K"};
+const FPS_LABELS = ["23.976", "24", "25", "30", "50", "60"];
 const dragging = new Set();
 let S = null, ws = null, goneTimer = null;
+let pendingFormat = null, formatError = "", resolutionMenuKey = "";
 
 function send(a, v) { if (ws && ws.readyState === 1) ws.send(JSON.stringify({a, v})); }
 
@@ -279,7 +302,8 @@ function render() {
   const rf = d.rec_format, vm = d.video_mode;
   const fps = rf ? rf[0] : vm ? vm[0] : null;
   const parts = [];
-  if (fps) parts.push(fps + " fps");
+  if (fps) parts.push(d.sensor_fps ? d.sensor_fps + "/" + (d.recording_fps || fps) + " fps off-speed"
+    : (d.recording_fps || fps) + " fps");
   if (rf && rf[2] && rf[3]) parts.push(rf[2] + "×" + rf[3]);
   else if (vm && DIMS[vm[2]]) parts.push(DIMS[vm[2]]);
   if (d.codec && CODEC[d.codec[0]]) {
@@ -287,6 +311,63 @@ function render() {
     parts.push(CODEC[d.codec[0]] + q);
   }
   $("mode").textContent = parts.join(" · ");
+
+  const modes = d.format_options || [];
+  const currentMode = modes.find(m => rf && m.width === rf[2] && m.height === rf[3]
+    && m.windowed === !!(rf[4] & 16));
+  const menuKey = JSON.stringify(modes.map(m => [m.id, m.label]));
+  if (menuKey !== resolutionMenuKey) {
+    resolutionMenuKey = menuKey;
+    $("recordingResolution").replaceChildren(...modes.map(m => {
+      const option = document.createElement("option");
+      option.value = m.id; option.textContent = m.label;
+      return option;
+    }));
+  }
+  if (pendingFormat) {
+    const confirmed = pendingFormat.action === "recording_fps"
+      ? d.recording_fps === pendingFormat.value
+      : pendingFormat.action === "sensor_fps"
+        ? (d.sensor_fps || "off") === pendingFormat.value
+        : currentMode && currentMode.id === pendingFormat.value;
+    if (confirmed) pendingFormat = null;
+  }
+  const shownMode = modes.find(m => m.id === (pendingFormat?.action === "recording_resolution" ? pendingFormat.value : currentMode?.id));
+  const rates = shownMode?.fps || FPS_LABELS;
+  const shownFps = pendingFormat?.action === "recording_fps" ? pendingFormat.value : d.recording_fps;
+  if (!dragging.has("recordingFps")) {
+    const index = rates.indexOf(shownFps);
+    if (index >= 0) $("recordingFps").value = index;
+    $("recordingFpsValue").textContent = shownFps || "–";
+  }
+  $("recordingFps").max = Math.max(0, rates.length - 1);
+  [...$("fpsMarks").children].forEach((mark, index) => {
+    mark.textContent = rates[index] || "";
+    mark.classList.toggle("selected", rates[index] === shownFps);
+  });
+  if (shownMode && document.activeElement !== $("recordingResolution")) $("recordingResolution").value = shownMode.id;
+  $("recordingResolution").disabled = $("recordingFps").disabled = !ok || !rf || !shownMode || !!pendingFormat;
+  $("sensorControl").hidden = !shownMode || shownMode.max_sensor_fps <= 60;
+  const sensorRates = shownMode?.sensor_fps || [];
+  const shownSensor = pendingFormat?.action === "sensor_fps" ? pendingFormat.value : (d.sensor_fps || "off");
+  const sensorChoices = ["off", ...sensorRates.map(String)];
+  if (d.sensor_fps && !sensorChoices.includes(d.sensor_fps)) sensorChoices.push(d.sensor_fps);
+  const sensorKey = JSON.stringify(sensorChoices);
+  if ($("sensorFps").dataset.choices !== sensorKey) {
+    $("sensorFps").dataset.choices = sensorKey;
+    $("sensorFps").replaceChildren(...sensorChoices.map(value => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = value === "off" ? "Off · match project rate" : value + " fps";
+      return option;
+    }));
+  }
+  $("sensorFps").value = shownSensor;
+  $("sensorFps").disabled = !ok || !rf || !shownMode || !!pendingFormat;
+  $("formatNote").textContent = formatError || (pendingFormat ? "Waiting for camera confirmation…"
+    : !modes.length ? "Recording-format controls are available for BMPCC 4K with BRAW or ProRes."
+    : !rf ? "Waiting for the camera's recording format…"
+    : "These settings change the camera's recording format. The video app may use a different webcam frame rate.");
 
   $("rec").classList.toggle("on", d.rec); $("rec").setAttribute("aria-pressed", d.rec);
   $("rec").textContent = d.rec ? "■ STOP" : "● REC";
@@ -360,6 +441,41 @@ chips("wbChips", WB.map(([n, k]) => [`${n} ${k}`, k]), k => send("wb", {kelvin: 
 slider("shRange", "shutter_angle", Number, v => $("shVal").textContent = Number(v).toFixed(1) + "°");
 slider("apAv", "aperture_av", Number);
 slider("mic", "mic_level", Number, v => $("micVal").textContent = Math.round(v * 100) + "%");
+function submitFormat(action, value) {
+  if (!S || pendingFormat) return;
+  pendingFormat = {action, value}; formatError = "";
+  send(action, value); render();
+  const request = pendingFormat;
+  setTimeout(() => {
+    if (pendingFormat === request) {
+      pendingFormat = null;
+      formatError = "The camera did not confirm this format. Check its recording mode and codec.";
+      if (S) render();
+    }
+  }, 5000);
+}
+$("recordingFps").addEventListener("input", e => {
+  dragging.add("recordingFps");
+  const rates = S?.d.format_options.find(m => m.id === $("recordingResolution").value)?.fps || FPS_LABELS;
+  const rate = rates[Number(e.target.value)];
+  $("recordingFpsValue").textContent = rate;
+  [...$("fpsMarks").children].forEach((mark, index) => mark.classList.toggle("selected", index === Number(e.target.value)));
+});
+$("recordingFps").addEventListener("change", e => {
+  dragging.delete("recordingFps");
+  const rates = S?.d.format_options.find(m => m.id === $("recordingResolution").value)?.fps || FPS_LABELS;
+  const rate = rates[Number(e.target.value)];
+  if (rate && rate !== S?.d.recording_fps) submitFormat("recording_fps", rate);
+});
+$("recordingResolution").onchange = e => {
+  const rf = S?.d.rec_format;
+  const current = S?.d.format_options.find(m => rf && m.width === rf[2] && m.height === rf[3]
+    && m.windowed === !!(rf[4] & 16));
+  if (e.target.value !== current?.id) submitFormat("recording_resolution", e.target.value);
+};
+$("sensorFps").onchange = e => {
+  if (e.target.value !== (S?.d.sensor_fps || "off")) submitFormat("sensor_fps", e.target.value);
+};
 const wbSend = () => ({kelvin: Number($("kelvin").value), tint: Number($("tint").value)});
 slider("kelvin", "wb", wbSend, v => $("wbVal").firstChild.textContent = v + " K");
 slider("tint", "wb", wbSend);
