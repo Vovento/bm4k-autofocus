@@ -50,7 +50,7 @@ If you have a different lens or a BMPCC 6K, read [Lens profiles and compatibilit
 - **Camera AF fallback:** when a lens does not report focus distance, the app can use the camera's one-shot AF. That AF targets the centre of the frame, so off-centre faces may not be focused in fallback mode.
 - **Local dashboard:** MJPEG preview, focus status and controls. It binds to `127.0.0.1:8765`; it is not exposed to the network.
 - **Manual-lens autofocus:** the experimental PDMOVIE driver moves a geared manual lens while Apple Vision tracks the face and checks image sharpness. The motor panel can be collapsed when unused.
-- **Reconnects:** the background service retries Bluetooth and video capture when the camera is disconnected or restarted. The first UVC open can occasionally take another attempt.
+- **Reconnects:** while the Pocket is off or absent over USB, the service checks only USB presence and does not start a Bluetooth scan. Once the camera appears over USB, Bluetooth discovery starts. Failed Bluetooth attempts are spaced out with a 3-to-20-second backoff, and video capture is retried when the camera restarts. The first UVC open can occasionally take another attempt.
 
 ## Camera and lens selection
 
@@ -120,7 +120,7 @@ BMPCC 6K support is a possible community extension, not a tested feature. Device
 ## Troubleshooting
 
 - **Camera video missing:** confirm USB-C data connection and webcam mode. The app never falls back to the MacBook/iPhone camera. It may restart itself if the UVC open hangs; check the service log.
-- **Bluetooth disconnected:** check both Bluetooth switches, disconnect the phone controller, and reopen the app. If the service has retained a stale Bluetooth state, restart it from the dashboard or restart the service app.
+- **Bluetooth disconnected:** first confirm that the camera is powered on and visible to the Mac over USB; Bluetooth scanning stays idle until then. Check both Bluetooth switches and disconnect the phone controller. Discovery retries with pauses of up to 20 seconds. If the service has retained a stale Bluetooth state, restart it from the dashboard or restart the service app.
 - **Permissions missing:** grant Camera and Bluetooth to `BM4K Autofocus Service`; rebuilding the app may trigger new macOS permission prompts.
 - **Port 8765 in use:** another copy may be running. Check with `lsof -nP -iTCP:8765 -sTCP:LISTEN`.
 - **Installation fails on PyObjC:** use Python 3.9–3.12 and upgrade pip in the venv: `.venv/bin/python -m pip install --upgrade pip`.

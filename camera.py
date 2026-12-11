@@ -20,8 +20,14 @@ class LinkError(Exception):
 
 
 class CameraLink:
-    def __init__(self, preferred_model="auto"):
+    MAX_PAUSE = 20.0
+
+    def __init__(self, preferred_model="auto", wanted=None):
         self.preferred_model = preferred_model
+        # USB presence predicate. Without the Pocket's USB video link there is
+        # no useful work for BLE to do, and opening a CoreBluetooth session for
+        # every retry can overload bluetoothd.
+        self.wanted = wanted
         self.state = {} # "category.parameter" → list of values ​​as sent by the camera
         self.status = "search"   # search | connecting | connected | error
         self.detail = ""
@@ -58,9 +64,20 @@ class CameraLink:
         self.touch()
 
     async def run(self):
-        """Endless loop: search for camera, connect, wait for break, repeat."""
+        """Search, connect, wait for a disconnect, then retry.
+
+        Every scan creates a CoreBluetooth session. Keep the scanner dormant
+        while the camera is absent from USB, then back off from 3 to 20 seconds
+        after unsuccessful BLE searches or errors.
+        """
+        pause = 3.0
         while True:
             try:
+                if self.wanted is not None and not await asyncio.get_running_loop().run_in_executor(None, self.wanted):
+                    self.set_status("search", "camera is not connected by USB")
+                    # ioreg is cheap; no Bleak scanner/client is created here.
+                    await asyncio.sleep(2.0)
+                    continue
                 if self.status != "error": # error (for example, no access to Bluetooth) is shown until it passes
                     self.set_status("search")
                 dev = await BleakScanner.find_device_by_filter(
@@ -68,7 +85,10 @@ class CameraLink:
                     and matches_model(d.name or adv.local_name, self.preferred_model), timeout=10.0)
                 if dev is None:
                     self.set_status("search", "camera not found: turn on Bluetooth on camera, turn off phone")
+                    await asyncio.sleep(pause)
+                    pause = min(pause * 2, self.MAX_PAUSE)
                     continue
+                pause = 3.0
                 self.set_status("connecting", dev.name or "")
                 dropped = asyncio.Event()
                 async with BleakClient(dev, disconnected_callback=lambda _c: dropped.set()) as client:
@@ -79,6 +99,7 @@ class CameraLink:
                 self.add_log("connection lost")
             except Exception as e: # noqa: BLE001 - any BLE error: show and reconnect
                 self.set_status("error", f"{type(e).__name__}: {e}")
+                pause = min(pause * 2, self.MAX_PAUSE)
             finally:
                 self.client = None
                 self.name = ""
@@ -86,7 +107,7 @@ class CameraLink:
                 if self.status in ("connecting", "connected"):
                     self.set_status("search")
                 self.touch()
-            await asyncio.sleep(3)
+            await asyncio.sleep(pause)
 
     async def send(self, data):
         if not self.connected or self.client is None:

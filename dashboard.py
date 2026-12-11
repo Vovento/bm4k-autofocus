@@ -30,7 +30,7 @@ from focusmodel import lens_slug, load_profile, save_profile
 from motor_autofocus import MotorFaceAF
 from pdmovie_motor import PDMovieMotor
 from protocol import packet
-from video import VideoHub
+from video import VideoHub, usb_present
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AUTO_IRIS_TARGET = 118 # target average face brightness (0-255) in the camera picture
@@ -777,7 +777,7 @@ async def main():
     args = ap.parse_args()
     sys.stdout.reconfigure(line_buffering=True) # service log without delay
 
-    link = SimLink() if args.sim else CameraLink()
+    link = SimLink() if args.sim else CameraLink(wanted=usb_present)
     hub = VideoHub(sim=args.sim, index=args.cam, on_change=link.touch)
     prev = os.path.join(HERE, "trace.json")
     if os.path.exists(prev): # we don’t lose the record of the last launch: restarting the service would otherwise erase what needs to be parsed
